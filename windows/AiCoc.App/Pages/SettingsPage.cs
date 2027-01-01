@@ -44,6 +44,7 @@ public sealed class SettingsPage : PageView
     {
         var p = initial;
         var key = "";
+        var headersText = CustomHeaders.Format(p.Headers);
         var saved = false;
         var result = Ui.Text("");
         var note = Ui.Note(result);
@@ -103,6 +104,8 @@ public sealed class SettingsPage : PageView
             p = p with { BaseUrl = Dice.Address(p.BaseUrl) };
             if (!Uri.TryCreate(p.BaseUrl, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https")) throw new CocException("接口地址须以 http:// 或 https:// 开头");
             p = p with { Model = p.Model.Trim() };
+            var headers = CustomHeaders.Parse(headersText);
+            p = p with { Headers = headers.Count > 0 ? headers : null };
             if (key.Trim().Length > 0)
             {
                 S.Secrets.Set(p.SecretId, key.Trim());
@@ -144,7 +147,8 @@ public sealed class SettingsPage : PageView
             Ui.Field("缓存命中单价（每百万 token）", Ui.Input(p.PriceCache?.ToString(CultureInfo.InvariantCulture) ?? "", v =>
                 p = p with { PriceCache = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var x) && x >= 0 ? x : null }, "留空按输入单价")),
             Ui.Field("输出单价（每百万 token）", Ui.Input(p.PriceOutput?.ToString(CultureInfo.InvariantCulture) ?? "", v =>
-                p = p with { PriceOutput = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var x) && x >= 0 ? x : null }))));
+                p = p with { PriceOutput = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var x) && x >= 0 ? x : null })),
+            Ui.Field("自定义请求头", Ui.Input(headersText, v => headersText = v, "每行一条，格式为 名称: 值\n例如 x-opencode-session: {{session}}", multiline: true).Name("自定义请求头"), "可选，用于适配需要额外请求头的接口；支持 {{session}} 按存档生成稳定会话 ID。同名时覆盖内置鉴权头或版本头（不支持 Content-Type 等传输头）。不要在此填写 API 密钥，本栏不会随密钥加密存储。").Wide()));
 
         await Shell.Dialog(isNew ? "添加接口" : "编辑接口", Ui.Col(14,
             Ui.Fields(Ui.Field("服务商", preset), Ui.Field("名称", name), Ui.Field("接口类型", kind),

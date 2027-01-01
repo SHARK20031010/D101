@@ -416,7 +416,7 @@ public sealed class Session(SessionOptions o)
     /// <summary>输出是被“等等”打断的，而不是整轮停止。</summary>
     private bool Interrupted(Exception e, CancellationToken ct) => _hold && !ct.IsCancellationRequested && e is OperationCanceledException or LlmException { Kind: LlmErrorKind.Aborted };
 
-    private static ChatRequest Extend(ChatRequest r, List<ChatMessage> added, IReadOnlyList<ToolDef> tools) => new(r.System, [.. r.Messages, .. added], tools);
+    private static ChatRequest Extend(ChatRequest r, List<ChatMessage> added, IReadOnlyList<ToolDef> tools) => r with { Messages = [.. r.Messages, .. added], Tools = tools };
 
     /// <summary>AI KP 推进一轮：叙述与工具调用交替，直到把行动权交回玩家。返回叙述是否被长度上限截断。</summary>
     /// <param name="note">附在要求后面的提醒，如谁插了话</param>

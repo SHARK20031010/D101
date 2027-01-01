@@ -71,7 +71,7 @@ public sealed class LlmClient(HttpMessageHandler handler, ISecretStore secrets)
     // ---------- 传输 ----------
 
     /// <summary>逐块读取响应。返回状态码；取消、超时和网络错误统一转成 LlmException。</summary>
-    private async Task<int> Send(string url, Dictionary<string, string> headers, string? body, Action<int, ReadOnlyMemory<char>> onChunk, CancellationToken ct)
+    private async Task<int> Send(string url, Dictionary<string, string> headers, string? body, Action<int, ReadOnlyMemory<char>> onChunk, CancellationToken ct, IReadOnlySet<string>? customHeaders = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             throw new LlmException(LlmErrorKind.Request, "接口地址必须以 http:// 或 https:// 开头");
@@ -81,7 +81,10 @@ public sealed class LlmClient(HttpMessageHandler handler, ISecretStore secrets)
         {
             using var req = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, uri);
             foreach (var (k, v) in headers)
-                if (!req.Headers.TryAddWithoutValidation(k, v)) throw new LlmException(LlmErrorKind.Auth, "API 密钥含有无法发送的字符，请重新粘贴");
+                if (!CustomHeaders.IsValidValue(v) || !req.Headers.TryAddWithoutValidation(k, v))
+                    throw customHeaders?.Contains(k) == true
+                        ? new LlmException(LlmErrorKind.Request, $"自定义请求头“{k}”含有无法发送的字符，请检查设置")
+                        : new LlmException(LlmErrorKind.Auth, "API 密钥含有无法发送的字符，请重新粘贴");
             if (body is not null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
             using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, idle.Token).ConfigureAwait(false);
             var status = (int)res.StatusCode;
@@ -178,7 +181,7 @@ public sealed class LlmClient(HttpMessageHandler handler, ISecretStore secrets)
         {
             if (raw.Length < 20000) raw.Append(t.Span);
             if (s < 300) sse.Push(t.Span);
-        }, ct).ConfigureAwait(false);
+        }, ct, wire.CustomHeaders).ConfigureAwait(false);
         if (status >= 300) throw HttpError(status, raw.ToString(), profile.Thinking != ThinkingMode.Auto || profile.Effort != Effort.Auto);
         sse.End();
         if (failure is not null) throw failure;
@@ -195,15 +198,16 @@ public sealed class LlmClient(HttpMessageHandler handler, ISecretStore secrets)
     public async Task<List<string>> ListModels(LlmProfile p, CancellationToken ct = default)
     {
         var key = Key(p);
-        var headers = new Dictionary<string, string>();
-        if (p.Kind == ProviderKind.Anthropic) headers["anthropic-version"] = "2023-06-01";
-        if (key is not null) headers[p.Kind switch { ProviderKind.Anthropic => "x-api-key", ProviderKind.Gemini => "x-goog-api-key", _ => "Authorization" }] = p.Kind == ProviderKind.Openai ? $"Bearer {key}" : key;
+        var builtIn = new Dictionary<string, string>();
+        if (p.Kind == ProviderKind.Anthropic) builtIn["anthropic-version"] = "2023-06-01";
+        if (key is not null) builtIn[p.Kind switch { ProviderKind.Anthropic => "x-api-key", ProviderKind.Gemini => "x-goog-api-key", _ => "Authorization" }] = p.Kind == ProviderKind.Openai ? $"Bearer {key}" : key;
+        var (headers, custom) = CustomHeaders.Merge(builtIn, p);
         var root = p.BaseUrl.Trim().TrimEnd('/');
         const string tail = "/chat/completions";
         if (root.EndsWith(tail, StringComparison.Ordinal)) root = root[..^tail.Length];
         var query = p.Kind switch { ProviderKind.Gemini => "?pageSize=200", ProviderKind.Anthropic => "?limit=100", _ => "" };
         var raw = new StringBuilder();
-        var status = await Send(LlmJson.JoinBase(root, p.Kind == ProviderKind.Gemini ? "v1beta" : "v1", $"/models{query}"), headers, null, (_, t) => raw.Append(t.Span), ct).ConfigureAwait(false);
+        var status = await Send(LlmJson.JoinBase(root, p.Kind == ProviderKind.Gemini ? "v1beta" : "v1", $"/models{query}"), headers, null, (_, t) => raw.Append(t.Span), ct, custom).ConfigureAwait(false);
         if (status >= 300) throw HttpError(status, raw.ToString());
         try
         {

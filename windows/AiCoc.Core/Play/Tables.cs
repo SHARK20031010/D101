@@ -88,6 +88,7 @@ public sealed class Services(Store store, ISecretStore secrets, LlmClient llm)
     {
         var primary = ProfileFor(role, game);
         var fallback = FallbackProfile(primary, game);
+        if (game is not null && string.IsNullOrEmpty(r.SessionId)) r = r with { SessionId = game.Id };
         var emitted = false;
         void Wrap(string t)
         {

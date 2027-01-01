@@ -261,4 +261,115 @@ public class LlmTests
         // (600k * 2 + 400k * 0.5 + 500k * 8) / 1M = 1.2 + 0.2 + 4.0 = 5.4
         Assert.Equal(5.4, cost!.Value, 6);
     }
+
+    [Theory, MemberData(nameof(Kinds))]
+    public async Task SendsCustomHeadersAndSessionPlaceholder(ProviderKind kind)
+    {
+        var headers = new Dictionary<string, string>
+        {
+            ["x-opencode-session"] = "sess-{{session}}",
+            ["CommandCode-Session-Id"] = "{{session}}",
+            ["Referer"] = "https://example.com:8443/app",
+        };
+        var p = Profile(kind) with { Headers = headers };
+        var mock = new MockLlm((_, n) => n == 3
+            ? new(Raw: kind == ProviderKind.Gemini ? """{"models":[{"name":"models/m1","supportedGenerationMethods":["generateContent"]}]}""" : """{"data":[{"id":"m1"}]}""")
+            : new("ok"));
+        var client = Client(mock);
+
+        // 对话请求携带自定义头并替换 {{session}} 为 SessionId
+        await client.Chat(p, new("sys", Hello, SessionId: "game-42"));
+        Assert.Contains("x-opencode-session: sess-game-42", mock.Requests[0].Headers, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("CommandCode-Session-Id: game-42", mock.Requests[0].Headers, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Referer: https://example.com:8443/app", mock.Requests[0].Headers, StringComparison.OrdinalIgnoreCase);
+
+        // 未传 SessionId 时回退到 profile.Id（非空稳定值）
+        await client.Chat(p, new("sys", Hello));
+        Assert.Contains("x-opencode-session: sess-x", mock.Requests[1].Headers, StringComparison.OrdinalIgnoreCase);
+
+        // 获取模型列表同样携带自定义头
+        await client.ListModels(p);
+        Assert.Contains("x-opencode-session: sess-x", mock.Requests[2].Headers, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("CommandCode-Session-Id: x", mock.Requests[2].Headers, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task CustomHeadersOverrideBuiltInAndValidateErrors()
+    {
+        // 同名（不区分大小写）时由自定义头覆盖内置鉴权头与版本头
+        var oaMock = new MockLlm((_, _) => new("ok"));
+        var oa = Profile(ProviderKind.Openai) with { Headers = new() { ["authorization"] = "Custom TOKEN" } };
+        await Client(oaMock).Chat(oa, new("sys", Hello));
+        Assert.Contains("Authorization: Custom TOKEN", oaMock.Requests[0].Headers, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("TESTKEY", oaMock.Requests[0].Headers);
+
+        var anMock = new MockLlm((_, _) => new("ok"));
+        var an = Profile(ProviderKind.Anthropic) with { Headers = new() { ["X-API-KEY"] = "OVERRIDE-KEY", ["Anthropic-Version"] = "2024-01-01" } };
+        await Client(anMock).Chat(an, new("sys", Hello));
+        Assert.Contains("OVERRIDE-KEY", anMock.Requests[0].Headers);
+        Assert.DoesNotContain("TESTKEY", anMock.Requests[0].Headers);
+        Assert.Contains("2024-01-01", anMock.Requests[0].Headers);
+
+        // 保留传输/内容头应被拒绝，且归因于自定义请求头而非 API 密钥
+        foreach (var bad in new[] { "Content-Type", "content-length", "Host", "Transfer-Encoding" })
+        {
+            var p = Profile(ProviderKind.Openai) with { Headers = new() { [bad] = "v" } };
+            var e = await Assert.ThrowsAsync<LlmException>(() => Client(new MockLlm((_, _) => new("ok"))).Chat(p, new("", Hello)));
+            Assert.Equal(LlmErrorKind.Request, e.Kind);
+            Assert.Contains(bad, e.Message);
+        }
+
+        // 自定义请求头含非法字符时不应误报为 API 密钥问题
+        var badVal = Profile(ProviderKind.Openai) with { Headers = new() { ["x-bad"] = "line1\r\nline2" } };
+        var ve = await Assert.ThrowsAsync<LlmException>(() => Client(new MockLlm((_, _) => new("ok"))).Chat(badVal, new("", Hello)));
+        Assert.Equal(LlmErrorKind.Request, ve.Kind);
+        Assert.Contains("x-bad", ve.Message);
+        Assert.DoesNotContain("API 密钥", ve.Message);
+
+        // JSON 序列化：未设置时省略 headers，设置时完整往返
+        var plainJson = Json.Write(Profile(ProviderKind.Openai));
+        Assert.DoesNotContain("headers", plainJson, StringComparison.OrdinalIgnoreCase);
+        var roundTrip = Json.Read<LlmProfile>(Json.Write(oa));
+        Assert.Equal("Custom TOKEN", roundTrip.Headers!["authorization"]);
+
+        // API 密钥本身非法时仍按原提示报错
+        var badSecrets = new MemorySecrets();
+        badSecrets.Set("llm-x", "bad\nkey");
+        var ae = await Assert.ThrowsAsync<LlmException>(() => new LlmClient(new MockLlm((_, _) => new("ok")), badSecrets).Chat(Profile(ProviderKind.Openai), new("", Hello)));
+        Assert.Equal(LlmErrorKind.Auth, ae.Kind);
+        Assert.Contains("API 密钥", ae.Message);
+
+        // 文本解析与格式化
+        var parsed = CustomHeaders.Parse("\r\n  x-opencode-session: {{session}}  \r\nReferer: https://a.test:8080/p\n\n");
+        Assert.Equal(2, parsed.Count);
+        Assert.Equal("https://a.test:8080/p", parsed["referer"]);
+        Assert.Equal("x-opencode-session: {{session}}\nReferer: https://a.test:8080/p", CustomHeaders.Format(parsed));
+        Assert.Throws<LlmException>(() => CustomHeaders.Parse("missing-colon"));
+        Assert.Throws<LlmException>(() => CustomHeaders.Parse("x-dup: 1\nX-DUP: 2"));
+        Assert.Throws<LlmException>(() => CustomHeaders.Parse("x-empty:   "));
+        Assert.Throws<LlmException>(() => CustomHeaders.Parse("bad name: value"));
+        Assert.Throws<LlmException>(() => CustomHeaders.Parse("x-cn: 中文"));
+    }
+
+    [Fact]
+    public async Task ServicesChatTrackedInjectsGameIdAsSession()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"d101-hdr-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var store = new Core.Data.Store(dbPath);
+            var secrets = new MemorySecrets();
+            secrets.Set("llm-x", "TESTKEY");
+            store.Save(Profile(ProviderKind.Openai) with { Headers = new() { ["x-opencode-session"] = "{{session}}" } });
+            var mock = new MockLlm((_, _) => new("ok"));
+            var services = new Core.Play.Services(store, secrets, new(mock, secrets));
+            var game = new Core.Data.Game { Id = "save-abc-123", Title = "测试团" };
+            await services.Chat(Core.Engine.Role.Kp, new("sys", Hello), game: game);
+            Assert.Contains("x-opencode-session: save-abc-123", mock.Requests[0].Headers, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+        }
+    }
 }

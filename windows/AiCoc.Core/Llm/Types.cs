@@ -31,6 +31,9 @@ public sealed record LlmProfile
     public double? PriceCache { get; init; }
     public double? PriceOutput { get; init; }
     public string PriceUnit { get; init; } = "¥";
+    /// <summary>可选的自定义 HTTP 请求头（键为头名，值为头值）；同名时覆盖内置鉴权头或版本头</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Headers { get; init; }
     /// <summary>密钥本身只存在系统安全存储里</summary>
     public bool HasKey { get; init; }
 
@@ -85,7 +88,7 @@ public sealed record ToolMessage(string CallId, string Name, string Content, boo
 /// <summary>接口要求原样带回的内容（思考块、签名等），仅对同一接口同一模型有效。</summary>
 public sealed record NativeContent(ProviderKind Kind, string Model, JsonNode Data);
 
-public sealed record ChatRequest(string System, IReadOnlyList<ChatMessage> Messages, IReadOnlyList<ToolDef>? Tools = null);
+public sealed record ChatRequest(string System, IReadOnlyList<ChatMessage> Messages, IReadOnlyList<ToolDef>? Tools = null, string? SessionId = null);
 
 public enum StopReason { End, Tool, Length, Refusal }
 public sealed record ChatResult(string Text, IReadOnlyList<ToolCall> ToolCalls, StopReason Stop, NativeContent? Native = null, TokenUsage? Usage = null);
@@ -125,5 +128,83 @@ internal static class LlmJson
     {
         var b = baseUrl.Trim().TrimEnd('/');
         return (HostOnly.IsMatch(b) ? $"{b}/{version}" : b) + path;
+    }
+}
+
+/// <summary>自定义 HTTP 请求头的解析、校验与合并。支持 {{session}} 占位符。</summary>
+public static class CustomHeaders
+{
+    private static readonly Regex TokenRx = new("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$", RegexOptions.CultureInvariant);
+    private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Content-Type", "Content-Length", "Host", "Transfer-Encoding",
+    };
+
+    /// <summary>按“名称: 值”格式逐行解析；空行忽略，重复头名（不区分大小写）报错。</summary>
+    public static Dictionary<string, string> Parse(string? raw)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(raw)) return result;
+        foreach (var line in raw.ReplaceLineEndings("\n").Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0) continue;
+            var at = trimmed.IndexOf(':');
+            if (at < 0) throw new LlmException(LlmErrorKind.Request, $"自定义请求头格式不对：“{trimmed}”。请按“名称: 值”填写，每行一条");
+            var name = trimmed[..at].Trim();
+            var value = trimmed[(at + 1)..].Trim();
+            ValidateName(name);
+            if (value.Length == 0) throw new LlmException(LlmErrorKind.Request, $"自定义请求头“{name}”的值不能为空");
+            ValidateValue(name, value);
+            if (!result.TryAdd(name, value)) throw new LlmException(LlmErrorKind.Request, $"自定义请求头“{name}”重复了，请只保留一行");
+        }
+        return result;
+    }
+
+    public static string Format(IReadOnlyDictionary<string, string>? headers) =>
+        headers is null || headers.Count == 0 ? "" : string.Join('\n', headers.Select(x => $"{x.Key}: {x.Value}"));
+
+    /// <summary>把自定义头合并到内置请求头上；同名（不区分大小写）时由自定义头覆盖内置鉴权头或版本头。</summary>
+    internal static (Dictionary<string, string> Headers, HashSet<string> CustomKeys) Merge(
+        Dictionary<string, string> builtIn, LlmProfile profile, string? sessionId = null)
+    {
+        var merged = new Dictionary<string, string>(builtIn, StringComparer.OrdinalIgnoreCase);
+        var customKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (profile.Headers is null || profile.Headers.Count == 0) return (merged, customKeys);
+        var session = string.IsNullOrWhiteSpace(sessionId)
+            ? (string.IsNullOrWhiteSpace(profile.Id) ? "d101-default" : profile.Id.Trim())
+            : sessionId.Trim();
+        foreach (var (rawName, rawValue) in profile.Headers)
+        {
+            var name = rawName.Trim();
+            ValidateName(name);
+            ValidateValue(name, rawValue);
+            var value = rawValue.Trim().Replace("{{session}}", session, StringComparison.Ordinal);
+            if (value.Length == 0) throw new LlmException(LlmErrorKind.Request, $"自定义请求头“{name}”的值不能为空");
+            ValidateValue(name, value);
+            merged[name] = value;
+            customKeys.Add(name);
+        }
+        return (merged, customKeys);
+    }
+
+    private static void ValidateName(string name)
+    {
+        if (name.Length == 0) throw new LlmException(LlmErrorKind.Request, "自定义请求头名称不能为空");
+        if (!TokenRx.IsMatch(name)) throw new LlmException(LlmErrorKind.Request, $"自定义请求头名称“{name}”含有无效字符");
+        if (Reserved.Contains(name)) throw new LlmException(LlmErrorKind.Request, $"不支持自定义请求头“{name}”，该字段由程序自动管理");
+    }
+
+    internal static bool IsValidValue(string value)
+    {
+        foreach (var c in value)
+            if (c != '\t' && (c < ' ' || c > '~')) return false;
+        return true;
+    }
+
+    private static void ValidateValue(string name, string value)
+    {
+        if (!IsValidValue(value))
+            throw new LlmException(LlmErrorKind.Request, $"自定义请求头“{name}”的值含有无法发送的字符，请检查设置");
     }
 }

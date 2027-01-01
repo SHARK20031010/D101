@@ -5,7 +5,7 @@ using AiCoc.Core.Import;
 
 namespace AiCoc.Core.Llm;
 
-internal sealed record WireRequest(string Url, Dictionary<string, string> Headers, JsonObject Body);
+internal sealed record WireRequest(string Url, Dictionary<string, string> Headers, JsonObject Body, HashSet<string>? CustomHeaders = null);
 
 internal interface IStreamReader
 {
@@ -105,7 +105,8 @@ internal sealed class OpenAiAdapter : Adapter
                 ["type"] = "function",
                 ["function"] = new JsonObject { ["name"] = t.Name, ["description"] = t.Description, ["parameters"] = Node(t.Parameters) },
             })]);
-        return new(url, key is null ? [] : new() { ["Authorization"] = $"Bearer {key}" }, body);
+        var (headers, custom) = CustomHeaders.Merge(key is null ? [] : new() { ["Authorization"] = $"Bearer {key}" }, p, r.SessionId);
+        return new(url, headers, body, custom);
     }
 
     public override IStreamReader Reader(LlmProfile p, Action<string> onText, Action? onThinking = null) => new R(p, onText, onThinking);
@@ -265,9 +266,10 @@ internal sealed class AnthropicAdapter : Adapter
         if (p.Temperature is { } temp && (string?)body["thinking"]?["type"] is null or "disabled") body["temperature"] = temp;
         if (r.Tools is { Count: > 0 })
             body["tools"] = new JsonArray([.. r.Tools.Select(t => new JsonObject { ["name"] = t.Name, ["description"] = t.Description, ["input_schema"] = Node(t.Parameters) })]);
-        var headers = new Dictionary<string, string> { ["anthropic-version"] = "2023-06-01" };
-        if (key is not null) headers["x-api-key"] = key;
-        return new(LlmJson.JoinBase(p.BaseUrl, "v1", "/messages"), headers, body);
+        var builtIn = new Dictionary<string, string> { ["anthropic-version"] = "2023-06-01" };
+        if (key is not null) builtIn["x-api-key"] = key;
+        var (headers, custom) = CustomHeaders.Merge(builtIn, p, r.SessionId);
+        return new(LlmJson.JoinBase(p.BaseUrl, "v1", "/messages"), headers, body, custom);
     }
 
     public override IStreamReader Reader(LlmProfile p, Action<string> onText, Action? onThinking = null) => new R(p, onText, onThinking);
@@ -413,8 +415,8 @@ internal sealed class GeminiAdapter : Adapter
                 ["functionDeclarations"] = new JsonArray([.. r.Tools.Select(t => new JsonObject { ["name"] = t.Name, ["description"] = t.Description, ["parameters"] = Schema(Node(t.Parameters)) })]),
             });
         var model = p.Model.StartsWith("models/", StringComparison.Ordinal) ? p.Model[7..] : p.Model;
-        return new(LlmJson.JoinBase(p.BaseUrl, "v1beta", $"/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse"),
-            key is null ? [] : new() { ["x-goog-api-key"] = key }, body);
+        var (headers, custom) = CustomHeaders.Merge(key is null ? [] : new() { ["x-goog-api-key"] = key }, p, r.SessionId);
+        return new(LlmJson.JoinBase(p.BaseUrl, "v1beta", $"/models/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse"), headers, body, custom);
     }
 
     public override IStreamReader Reader(LlmProfile p, Action<string> onText, Action? onThinking = null) => new R(p, onText, onThinking);
