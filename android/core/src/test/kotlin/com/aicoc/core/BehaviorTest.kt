@@ -315,6 +315,14 @@ data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}
         val ocClaude = LlmProfile("o2", kind = ProviderKind.Anthropic, baseUrl = ocAnth.baseUrl, headers = ocAnth.headers, hasKey = true)
         assertEquals(listOf("ds-x"), ocMock.client(testSecrets).listModels(ocOpenAi))
         assertEquals(listOf("claude-x"), ocMock.client(testSecrets).listModels(ocClaude))
+
+        // Thinking 参数规则：opencode.ai 不再报“不确定”，commandcode.ai 明确提示按 OpenAI 兼容写法发送
+        val ocThink = Thinking.plan(ocOpenAi.copy(thinking = ThinkingMode.On, effort = Effort.High))
+        assertEquals("""{"reasoning_effort":"high"}""", ocThink.fields.toString())
+        assertNull(ocThink.note)
+        val ccThinkOff = Thinking.plan(ccOpenAi.copy(thinking = ThinkingMode.Off))
+        assertEquals("""{"reasoning_effort":"none"}""", ccThinkOff.fields.toString())
+        has("reasoning_effort", ccThinkOff.note)
     }
 }
 

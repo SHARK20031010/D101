@@ -19,7 +19,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -55,8 +55,45 @@ jobs:
       - name: Run Android core unit tests
         run: gradle -p android :core:test --no-daemon --stacktrace
 
+      - name: Configure persistent release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "No signing secret configured; falling back to debug signing"
+            exit 0
+          fi
+          KS_PATH="$RUNNER_TEMP/d101-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+          mkdir -p .tools/keys
+          {
+            printf 'storeFile=%s\n' "$KS_PATH"
+            printf 'storePassword=%s\n' "$ANDROID_KEYSTORE_PASS"
+            printf 'keyAlias=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$ANDROID_KEY_PASS"
+          } > .tools/keys/keystore.properties
+          echo "Configured persistent signing keystore at .tools/keys/keystore.properties"
+
       - name: Build Android release APK (arm64-v8a)
         run: gradle -p android :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK signature fingerprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Clean up temporary signing files
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/d101-release.jks" .tools/keys/keystore.properties
 
       - name: Package release APK
         id: pkg

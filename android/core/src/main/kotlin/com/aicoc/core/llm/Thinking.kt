@@ -171,6 +171,12 @@ object Thinking {
             }
             host.endsWith("openrouter.ai") ->
                 fields["reasoning"] = if (off) obj("effort", "none") else if (e == Effort.Auto) obj("enabled", JsonPrimitive(true)) else obj("effort", e.word)
+            host.endsWith("opencode.ai") ->
+                fields["reasoning_effort"] = JsonPrimitive(if (off) "none" else if (e == Effort.Auto) "medium" else e.word)
+            host.endsWith("commandcode.ai") -> {
+                fields["reasoning_effort"] = JsonPrimitive(if (off) "none" else if (e == Effort.Auto) "medium" else e.word)
+                note = "按 OpenAI 兼容写法发送 reasoning_effort，具体档位以所选模型支持为准。"
+            }
             else -> {
                 val openai = host.endsWith("openai.com")
                 fields["reasoning_effort"] = JsonPrimitive(if (off) "none" else if (e == Effort.Auto) "medium" else if (e == Effort.Max && openai) "xhigh" else e.word)

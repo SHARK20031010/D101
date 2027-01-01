@@ -50,7 +50,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
-    sourceSets["test"].kotlin.srcDir("../core/src/mock/kotlin")
+    sourceSets["test"].kotlin.directories.add("../core/src/mock/kotlin")
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
@@ -76,7 +76,7 @@ android {
             "!.svn", "!.git", "!.ds_store", "!*.scc", ".*", "<dir>_*",
             "!CVS", "!thumbs.db", "!picasa.ini", "!*~",
             "!Adobe-Japan*", "!Adobe-Korea*", "!UniJIS-*", "!UniKS-*",
-            "!KSC*", "!*RKSJ*",
+            "!KSC*", "!83pv-*", "!90ms-*", "!90pv-*", "!Add-*", "!Ext-*",
         ).joinToString(":")
     }
     packaging {

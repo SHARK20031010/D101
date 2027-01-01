@@ -290,8 +290,11 @@ class ProfileScreen(app: AppModel, private val initial: LlmProfile?) : Screen(ap
                 if (models.isNotEmpty()) Pick("从列表选择模型", listOf("" to "请选择") + models.map { it to it }, p.model.takeIf { it in models }.orEmpty()) { if (it.isNotEmpty()) p = p.copy(model = it) }
                 Buttons {
                     Btn("获取模型列表", busy = "获取中…") {
-                        models = services.llm.listModels(ready())
-                        result = "找到 ${models.size} 个模型，请在上方列表选择。"
+                        val r = ready()
+                        models = services.llm.listModels(r)
+                        val host = r.baseUrl.lowercase()
+                        val filteredNote = if ("opencode.ai" in host || "commandcode.ai" in host) "（已按当前协议过滤仅支持 Responses 等其他接口的模型）" else ""
+                        result = "找到 ${models.size} 个模型$filteredNote，请在上方列表选择。"
                     }
                     Btn("测试连接", busy = "测试中…") {
                         val r = ready()
