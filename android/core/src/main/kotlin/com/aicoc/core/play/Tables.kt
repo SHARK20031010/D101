@@ -107,6 +107,7 @@ enum class ThemeMode {
  * @param uiFont 界面字体，空值跟随主题。各平台写法不同，找不到时用默认字体
  * @param textFont 叙述、对白、线索与正文的字体，空值与界面相同
  * @param autoUpdate 启动时检查新版本，每天最多一次
+ * @param globalPrompt 所有会话默认生效的提示词，与单局提示词叠加；冲突时以本局为准
  */
 @Serializable
 data class Prefs(
@@ -125,6 +126,7 @@ data class Prefs(
     val uiFont: String = "",
     val textFont: String = "",
     val autoUpdate: Boolean = true,
+    val globalPrompt: String = "",
 )
 
 /** 界面共用的服务：存储、密钥、模型与偏好。 */
@@ -550,6 +552,7 @@ class HostTable private constructor(private val s: Services, game: Game, library
     val session: Session = Session(
         SessionOptions(
             seats = game.seats, log = log, library = library, house = game.house, gates = this,
+            globalPrompt = { s.prefs.value.globalPrompt },
             append = { items, by -> withContext(Dispatchers.IO) { s.store.append(this@HostTable.game.id, items, by) } },
             chat = { role, r, onText ->
                 lastModel = s.profileFor(role, this@HostTable.game).name

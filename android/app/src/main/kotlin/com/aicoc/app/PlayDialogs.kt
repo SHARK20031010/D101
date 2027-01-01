@@ -197,7 +197,8 @@ class GameSettingsScreen(app: AppModel, private val host: HostTable) : Screen(ap
                     Pick("所属战役", listOf("" to "无") + camps.map { it.id to it.title }, campaignId) { campaignId = it }
                     Choose("规则书", books.filter { it.role == BookRole.Rules })
                     Choose("故事书", books.filter { it.role == BookRole.Story })
-                    Field("给 AI 的额外要求", house, max = 4000, lines = 4) { house = it }
+                    Field("本局提示词", house, placeholder = "仅对当前存档生效，例如：节奏慢一点；多描写气味；不要出现枪战。", max = 4000, lines = 4) { house = it }
+                    Muted("与设置里的“全局提示词”叠加；冲突时以本局为准。")
                 }
             }
             item("pace") {

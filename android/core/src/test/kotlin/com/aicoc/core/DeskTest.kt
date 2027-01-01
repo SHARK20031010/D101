@@ -303,4 +303,33 @@ class DeskTest {
         assertEquals("虐待动物" to "血腥", g.lines to g.veils)
         assertEquals(0, Backup.import(other, Backup.export(other)).copied)
     }
+
+    @Test fun globalAndSessionPromptsComposeAndReload() = runBlocking {
+        assertEquals("", json.decodeFromString<Prefs>("{}").globalPrompt)
+        val (s, t) = open(quiet())
+        val onlyGlobal = Prompts.kp(t.session.state, t.library, "", Limits(32000, 1000), globalPrompt = "冷峻克制")
+        has("# 全局提示词\n冷峻克制", onlyGlobal.system)
+        lacks("# 本局", onlyGlobal.system)
+
+        val onlyLocal = Prompts.kp(t.session.state, t.library, "多描写雨声", Limits(32000, 1000))
+        has("# 本局的额外要求\n多描写雨声", onlyLocal.system)
+        lacks("# 全局提示词", onlyLocal.system)
+
+        val both = Prompts.kp(t.session.state, t.library, "本局快节奏", Limits(32000, 1000), globalPrompt = "全局慢热")
+        val gi = both.system.indexOf("# 全局提示词\n全局慢热")
+        val li = both.system.indexOf("# 本局提示词（与全局冲突时以本局为准）\n本局快节奏")
+        assertTrue("global prompt should appear before local prompt in system prefix", gi >= 0 && li > gi)
+
+        // 修改全局提示词后，已打开的会话在下一轮自动生效
+        val mock = MockLlm { _, _ -> Reply("收到。") }
+        val (s2, _) = open(mock)
+        val t2 = HostTable.open(s2, "g")
+        s2.setPrefs(s2.prefs.value.copy(globalPrompt = "GLOBAL_LIVE_TOKEN"))
+        t2.updateGame(t2.game.copy(house = "LOCAL_LIVE_TOKEN"))
+        t2.advance()
+        val body = mock.requests.last().body
+        has("GLOBAL_LIVE_TOKEN", body)
+        has("LOCAL_LIVE_TOKEN", body)
+        assertTrue(body.indexOf("GLOBAL_LIVE_TOKEN") < body.indexOf("LOCAL_LIVE_TOKEN"))
+    }
 }

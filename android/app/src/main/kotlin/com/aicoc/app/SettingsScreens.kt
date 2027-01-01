@@ -53,6 +53,7 @@ class SettingsScreen(app: AppModel) : Screen(app) {
     }
 
     private var autos by mutableStateOf<List<BackupFile>>(emptyList())
+    private var globalPrompt by mutableStateOf(services.prefs.value.globalPrompt)
 
     private suspend fun restore() {
         val all = io { AutoBackup.list(app.backups) }
@@ -126,6 +127,15 @@ class SettingsScreen(app: AppModel) : Screen(app) {
                 Panel("跑团习惯") {
                     SwitchRow("检定时由我亲自掷骰", "关闭后自动掷出，失败时也不再询问是否花费幸运。", p.manualRoll) { set(p.copy(manualRoll = it)) }
                     SwitchRow("AI 队友自动跟着行动", "AI 主持时，你发言后，被叫到名字的队友会先回应；没叫到谁时，最多一两名队友开口，也可能谁都不说。话多话少可以在每局的“节奏”里选。", p.autoMates) { set(p.copy(autoMates = it)) }
+                    Field("全局提示词", globalPrompt, placeholder = "所有会话默认生效，例如文风、节奏、叙述习惯…", max = 4000, lines = 4) { globalPrompt = it }
+                    Muted("与每局的“本局提示词”叠加；冲突时以本局为准。保存后下一轮起生效。")
+                    if (globalPrompt != p.globalPrompt) {
+                        Btn("保存全局提示词", Look.Primary, Icons.Save) {
+                            services.setPrefs(services.prefs.value.copy(globalPrompt = globalPrompt.trim()))
+                            globalPrompt = globalPrompt.trim()
+                            app.say("全局提示词已保存，下一轮起生效")
+                        }
+                    }
                 }
             }
             item("sound") { SoundPanel(p) }

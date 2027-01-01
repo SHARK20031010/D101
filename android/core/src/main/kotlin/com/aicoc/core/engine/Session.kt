@@ -64,6 +64,8 @@ class SessionOptions(
     val pace: Pace? = null,
     /** 分支存档沿用的故事标记 */
     val story: String? = null,
+    /** 全局提示词（动态读取，设置页保存后下一轮生效） */
+    val globalPrompt: () -> String = { "" },
 )
 
 /** 一局游戏的回合流程。所有方法都在同一线程（界面线程）调用。 */
@@ -443,7 +445,7 @@ class Session(private val o: SessionOptions) {
     suspend fun kpTurn(hint: String? = null, allowTools: Boolean = true, note: String = ""): Boolean = turn {
         hitCombatStepLimit = false
         summarize()
-        val request = Prompts.kp(state, library, house, o.limits(Role.Kp), hint, o.system, campaign, agreed, note)
+        val request = Prompts.kp(state, library, house, o.limits(Role.Kp), hint, o.system, campaign, agreed, note, o.globalPrompt())
         val added = mutableListOf<ChatMessage>()
         var spoke = false
         var truncated = false
@@ -520,7 +522,7 @@ class Session(private val o: SessionOptions) {
         val q = question.trim()
         if (q.isEmpty()) return
         turn {
-            val request = Prompts.assistant(state, library, house, o.limits(Role.Kp), q, o.system, campaign, safety)
+            val request = Prompts.assistant(state, library, house, o.limits(Role.Kp), q, o.system, campaign, safety, o.globalPrompt())
             val lookups = lookupTools()
             emit(listOf(AssistantEvent("user", q)))
             suspend fun save(t: String) = emit(listOf(AssistantEvent("assistant", t.trim())))
@@ -547,7 +549,7 @@ class Session(private val o: SessionOptions) {
     /** 对话接近上限时，把较早的部分压缩成摘要。原始记录不删除。 */
     private suspend fun summarize() {
         val s = state
-        val budget = Prompts.historyBudget(s, library, house, o.limits(Role.Kp), o.system, campaign, agreed)
+        val budget = Prompts.historyBudget(s, library, house, o.limits(Role.Kp), o.system, campaign, agreed, o.globalPrompt())
         val pending = Prompts.unsummarized(s)
         val sizes = pending.map { Retrieval.estimateTokens(Prompts.eventText(it, s.seats)) + 4 }
         if (sizes.sum() <= budget * 0.8) return
