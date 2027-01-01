@@ -209,7 +209,7 @@ data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}
         }
     }
 
-    @Test fun customHeadersOverrideBuiltInAndValidateErrors() = runBlocking {
+    @Test fun customHeadersOverrideBuiltInAndValidateErrors(): Unit = runBlocking {
         // 同名（不区分大小写）时由自定义头覆盖内置鉴权头与版本头
         val oaMock = MockLlm { _, _ -> Reply("ok") }
         val oa = profile(ProviderKind.Openai).copy(headers = mapOf("authorization" to "Custom TOKEN"))
