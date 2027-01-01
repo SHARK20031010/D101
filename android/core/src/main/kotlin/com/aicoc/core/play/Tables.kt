@@ -127,6 +127,9 @@ data class Prefs(
     val textFont: String = "",
     val autoUpdate: Boolean = true,
     val globalPrompt: String = "",
+    /** 可选网页搜索服务："", "searxng", "tavily", "serper", "bocha"（密钥存于 SecretStore） */
+    val searchProvider: String = "",
+    val searchUrl: String = "",
 )
 
 /** 界面共用的服务：存储、密钥、模型与偏好。 */

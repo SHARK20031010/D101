@@ -50,10 +50,20 @@ class SettingsScreen(app: AppModel) : Screen(app) {
     init {
         task { fonts = io { Fonts.imported(context) } }
         task { autos = io { AutoBackup.list(app.backups) } }
+        task {
+            hasSearchKey = io { !services.secrets.get(com.aicoc.core.net.OnlineSearchClient.SECRET_SEARCH_KEY).isNullOrBlank() }
+            hasJinaKey = io { !services.secrets.get(com.aicoc.core.net.OnlineSearchClient.SECRET_JINA_KEY).isNullOrBlank() }
+        }
     }
 
     private var autos by mutableStateOf<List<BackupFile>>(emptyList())
     private var globalPrompt by mutableStateOf(services.prefs.value.globalPrompt)
+    private var searchProvider by mutableStateOf(services.prefs.value.searchProvider)
+    private var searchUrl by mutableStateOf(services.prefs.value.searchUrl)
+    private var searchKey by mutableStateOf("")
+    private var jinaKey by mutableStateOf("")
+    private var hasSearchKey by mutableStateOf(false)
+    private var hasJinaKey by mutableStateOf(false)
 
     private suspend fun restore() {
         val all = io { AutoBackup.list(app.backups) }
@@ -134,6 +144,59 @@ class SettingsScreen(app: AppModel) : Screen(app) {
                             services.setPrefs(services.prefs.value.copy(globalPrompt = globalPrompt.trim()))
                             globalPrompt = globalPrompt.trim()
                             app.say("全局提示词已保存，下一轮起生效")
+                        }
+                    }
+                }
+            }
+            item("search") {
+                Panel("在线搜索接口（可选）") {
+                    Muted("中文/英文维基、Open5e、5e SRD、DuckDuckGo 百科与 r.jina.ai 均免 Key 直接可用；以下仅用于“网页搜索”源，留空不影响免 Key 搜索。")
+                    Pick(
+                        "网页搜索服务",
+                        listOf("" to "不配置", "searxng" to "SearXNG（自建开源免 Key）", "tavily" to "Tavily（月免 1000）", "serper" to "Serper（首免 2500）", "bocha" to "博查 Bocha（中文）"),
+                        searchProvider,
+                    ) { searchProvider = it }
+                    if (searchProvider == "searxng") {
+                        Field("SearXNG 实例地址", searchUrl, placeholder = "例如 https://your-searxng.example.com", max = 200, keyboard = KeyboardType.Uri) { searchUrl = it }
+                    }
+                    if (searchProvider in listOf("tavily", "serper", "bocha")) {
+                        Field(if (hasSearchKey) "API Key（已保存，留空保持不变）" else "API Key", searchKey, max = 300, secret = true) { searchKey = it }
+                    }
+                    Field(if (hasJinaKey) "Jina Reader Key（可选，已保存）" else "Jina Reader Key（可选，匿名约 20 RPM）", jinaKey, max = 300, secret = true) { jinaKey = it }
+                    Buttons {
+                        Btn("保存搜索配置", Look.Primary, Icons.Save) {
+                            io {
+                                services.setPrefs(services.prefs.value.copy(searchProvider = searchProvider, searchUrl = searchUrl.trim()))
+                                if (searchKey.isNotBlank()) {
+                                    services.secrets.set(com.aicoc.core.net.OnlineSearchClient.SECRET_SEARCH_KEY, searchKey.trim())
+                                    hasSearchKey = true
+                                    searchKey = ""
+                                }
+                                if (jinaKey.isNotBlank()) {
+                                    services.secrets.set(com.aicoc.core.net.OnlineSearchClient.SECRET_JINA_KEY, jinaKey.trim())
+                                    hasJinaKey = true
+                                    jinaKey = ""
+                                }
+                            }
+                            app.say("搜索配置已保存")
+                        }
+                        if (hasSearchKey || hasJinaKey || searchProvider.isNotEmpty()) {
+                            PlainBtn("清除密钥与配置") {
+                                task {
+                                    io {
+                                        services.secrets.delete(com.aicoc.core.net.OnlineSearchClient.SECRET_SEARCH_KEY)
+                                        services.secrets.delete(com.aicoc.core.net.OnlineSearchClient.SECRET_JINA_KEY)
+                                        services.setPrefs(services.prefs.value.copy(searchProvider = "", searchUrl = ""))
+                                    }
+                                    searchProvider = ""
+                                    searchUrl = ""
+                                    searchKey = ""
+                                    jinaKey = ""
+                                    hasSearchKey = false
+                                    hasJinaKey = false
+                                    app.say("已清除搜索配置")
+                                }
+                            }
                         }
                     }
                 }

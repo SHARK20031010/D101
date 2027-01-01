@@ -243,6 +243,9 @@ class CharacterScreen(app: AppModel, character: Character) : Screen(app) {
 
     @Composable
     override fun Actions(row: RowScope) {
+        IconBtn(Icons.Sparkle, "AI 修改") {
+            app.open(CardPatchScreen(app, editor.result()) { editor.apply(it) })
+        }
         Btn("保存", Look.Primary, Icons.Save) {
             val c = editor.result()
             io { store.save(c) }

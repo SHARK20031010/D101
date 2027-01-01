@@ -43,10 +43,17 @@ class CharacterEditor(private val app: AppModel, character: Character) : CardEdi
         return c.copy(name = name).withItems(lines(items)).validated()
     }
 
+    override fun apply(r: Character) {
+        c = r
+        items = r.items.joinToString("\n")
+        names = (r.skills.keys.filter { it !in names } + names).distinct()
+    }
+
     override fun saved(r: Character) {
         c = r
         saved = r
         items = r.items.joinToString("\n")
+        names = (r.skills.keys.filter { it !in names } + names).distinct()
     }
 
     override fun LazyListScope.view() {

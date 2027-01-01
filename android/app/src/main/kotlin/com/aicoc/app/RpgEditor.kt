@@ -35,6 +35,8 @@ interface CardEditor {
 
     /** 检查并返回结果，不合要求时抛出 CocException。 */
     fun result(): Character
+    /** 把外部改动（如 AI 局部修改）写入编辑区，保留未保存状态。 */
+    fun apply(r: Character)
     fun saved(r: Character)
     fun LazyListScope.view()
 }
@@ -73,10 +75,19 @@ class RpgEditor(private val app: AppModel, character: Character) : CardEditor {
         return c.copy(name = name).withItems(lines(items)).validated()
     }
 
+    override fun apply(r: Character) {
+        c = r
+        items = r.items.joinToString("\n")
+        val mine = r.rpg!!.skills
+        names = (names + mine.keys).distinct()
+    }
+
     override fun saved(r: Character) {
         c = r
         saved = r
         items = r.items.joinToString("\n")
+        val mine = r.rpg!!.skills
+        names = (names + mine.keys).distinct()
     }
 
     override fun LazyListScope.view() {

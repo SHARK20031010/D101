@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,8 @@ import com.aicoc.core.engine.AiLibrary
 import com.aicoc.core.engine.Book
 import com.aicoc.core.engine.BookKind
 import com.aicoc.core.engine.BookRole
+import com.aicoc.core.engine.LibrarySearch
+import com.aicoc.core.engine.LocalSearchHit
 import com.aicoc.core.engine.Role
 import com.aicoc.core.engine.RulePack
 import com.aicoc.core.engine.RuleSheet
@@ -36,7 +39,7 @@ import com.aicoc.core.newId
 
 private class BookRow(val id: String, val role: BookRole, val title: String, val note: String)
 
-private val roles: List<Option> = listOf(BookRole.Module.name to "模组", BookRole.Story.name to "故事书", BookRole.Rules.name to "规则书")
+internal val roles: List<Option> = listOf(BookRole.Module.name to "模组", BookRole.Story.name to "故事书", BookRole.Rules.name to "规则书")
 
 /** “随机表”不是 Book，单独存放 */
 private const val TABLES = "Tables"
@@ -49,6 +52,8 @@ class LibraryScreen(app: AppModel) : Screen(app) {
     private var role by mutableStateOf(BookRole.Module)
     private var tables by mutableStateOf(false)
     private var progress by mutableStateOf("")
+    private var query by mutableStateOf("")
+    private var hits by mutableStateOf<List<LocalSearchHit>>(emptyList())
     private val allTables by stored { it.tables() }
 
     // 只留列表要用的内容，不把长文都放在内存里
@@ -118,21 +123,40 @@ class LibraryScreen(app: AppModel) : Screen(app) {
             BookRole.Rules -> "规则书告诉 AI 这一局按什么规则裁定，新开一局时选用。支持 txt、md、docx、文字版 pdf，以及规则包 json。" to "还没有规则书。可以导入自己的，或点“载入示例”看看《灯火轻规则》。"
         }
         val shown = all.filter { it.role == role }
+        LaunchedEffect(query, role, all.size) {
+            val q = query.trim()
+            hits = if (q.isEmpty()) emptyList() else io { LibrarySearch.search(store.books(), q, role) }
+        }
         Body(pad, 12.dp) {
             item("role") { Kinds() }
+            item("search") {
+                Field("搜索本地${name}（标题/正文/词条）", query, placeholder = "输入关键词，复用本地 BM25 与世界书触发", max = 100) { query = it }
+            }
             item("hint") { Muted(about) }
             item("import") {
                 Buttons {
                     Btn("导入$name", Look.Primary, Icons.Import, busy = "正在读取…") { import() }
+                    PlainBtn("AI 生成", icon = Icons.Sparkle) { app.open(AiBookScreen(app, role)) }
+                    PlainBtn("在线搜索", icon = Icons.Search) { app.open(OnlineBookSearchScreen(app, role)) }
                     PlainBtn("载入示例", icon = Icons.Book) { app.open(SamplesScreen(app)) }
                 }
             }
             if (progress.isNotEmpty()) item("progress") { Loading(progress) }
-            if (shown.isEmpty()) item("empty") { Empty(empty) }
-            items(shown, { it.id }) { b ->
-                ListCard({ app.open(BookScreen(app, b.id, b.title)) }) {
-                    Text(b.title, style = MaterialTheme.typography.titleMediumEmphasized)
-                    Muted(b.note)
+            if (query.isNotBlank()) {
+                if (hits.isEmpty()) item("no-hit") { Empty("本地${name}中没有匹配“${query.trim()}”的内容；可点“在线搜索”查找。") }
+                items(hits, { "${it.bookId}-${it.heading}" }) { h ->
+                    ListCard({ app.open(BookScreen(app, h.bookId, h.bookTitle)) }) {
+                        Text("${h.bookTitle} · ${h.heading}", style = MaterialTheme.typography.titleMediumEmphasized)
+                        Muted(h.snippet)
+                    }
+                }
+            } else {
+                if (shown.isEmpty()) item("empty") { Empty(empty) }
+                items(shown, { it.id }) { b ->
+                    ListCard({ app.open(BookScreen(app, b.id, b.title)) }) {
+                        Text(b.title, style = MaterialTheme.typography.titleMediumEmphasized)
+                        Muted(b.note)
+                    }
                 }
             }
         }
