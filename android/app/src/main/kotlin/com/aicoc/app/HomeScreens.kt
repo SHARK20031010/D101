@@ -308,7 +308,7 @@ class NewGameScreen(app: AppModel, private val initialCampaignId: String? = null
                     if (profiles.size > 1) Pick("本局模型", listOf("" to "按设置") + profiles.map { it.id to it.name }, model) { model = it }
                     Choose("故事书", books.filter { it.role == BookRole.Story })
                     Field("本局提示词", house, placeholder = if (system == RuleSystem.Custom) "例如：检定掷 2D6 加属性，10 以上完全成功，7–9 有代价地成功，6 以下失败。" else "仅对当前存档生效，例如：节奏慢一点；多描写气味；不要出现枪战。", max = 4000, lines = 3) { house = it }
-                    Muted("与设置里的“全局提示词”叠加；冲突时以本局为准。")
+                    Muted("覆盖内置默认文风/篇幅；与设置里的“全局提示词”叠加，冲突时以本局为准（仍受安全边界约束）。")
                 }
             }
             item("pace") {

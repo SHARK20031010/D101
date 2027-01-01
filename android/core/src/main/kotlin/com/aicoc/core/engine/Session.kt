@@ -505,7 +505,7 @@ class Session(private val o: SessionOptions) {
         val whisper = replyTo.orEmpty().joinToString("、") { state.seat(it)?.displayName.orEmpty() }
         setProgress("等待 ${seat.displayName} 行动")
         val r = try {
-            stream(Role.Player, Prompts.player(o.seats, log, seat.id, o.limits(Role.Player), o.system, campaign, safety, mayPass, whisper, talk), seat.id, mayPass = mayPass, to = if (replyTo == null) state.groupOf(seat.id)?.seats else listOf(seat.id) + replyTo) { if (!holding) save(it) }
+            stream(Role.Player, Prompts.player(o.seats, log, seat.id, o.limits(Role.Player), o.system, campaign, safety, mayPass, whisper, talk, o.globalPrompt()), seat.id, mayPass = mayPass, to = if (replyTo == null) state.groupOf(seat.id)?.seats else listOf(seat.id) + replyTo) { if (!holding) save(it) }
         } catch (e: CancellationException) {
             if (!interrupted()) throw e
             held = true

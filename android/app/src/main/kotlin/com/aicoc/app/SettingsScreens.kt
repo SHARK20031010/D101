@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,14 @@ class SettingsScreen(app: AppModel) : Screen(app) {
 
     private var autos by mutableStateOf<List<BackupFile>>(emptyList())
     private var globalPrompt by mutableStateOf(services.prefs.value.globalPrompt)
+
+    private fun saveGlobalPrompt(): Boolean {
+        val trimmed = globalPrompt.trim()
+        globalPrompt = trimmed
+        if (trimmed == services.prefs.value.globalPrompt) return false
+        services.setPrefs(services.prefs.value.copy(globalPrompt = trimmed))
+        return true
+    }
     private var searchProvider by mutableStateOf(services.prefs.value.searchProvider)
     private var searchUrl by mutableStateOf(services.prefs.value.searchUrl)
     private var searchKey by mutableStateOf("")
@@ -116,6 +125,7 @@ class SettingsScreen(app: AppModel) : Screen(app) {
     override fun Content(pad: PaddingValues) {
         val all = profiles ?: return
         val p by services.prefs.collectAsState()
+        DisposableEffect(Unit) { onDispose { saveGlobalPrompt() } }
         Body(pad) {
             item("llm") { Profiles(all, p) }
             item("look") {
@@ -137,12 +147,11 @@ class SettingsScreen(app: AppModel) : Screen(app) {
                 Panel("跑团习惯") {
                     SwitchRow("检定时由我亲自掷骰", "关闭后自动掷出，失败时也不再询问是否花费幸运。", p.manualRoll) { set(p.copy(manualRoll = it)) }
                     SwitchRow("AI 队友自动跟着行动", "AI 主持时，你发言后，被叫到名字的队友会先回应；没叫到谁时，最多一两名队友开口，也可能谁都不说。话多话少可以在每局的“节奏”里选。", p.autoMates) { set(p.copy(autoMates = it)) }
-                    Field("全局提示词", globalPrompt, placeholder = "所有会话默认生效，例如文风、节奏、叙述习惯…", max = 4000, lines = 4) { globalPrompt = it }
-                    Muted("与每局的“本局提示词”叠加；冲突时以本局为准。保存后下一轮起生效。")
-                    if (globalPrompt != p.globalPrompt) {
+                    Field("全局提示词", globalPrompt, placeholder = "所有会话默认生效，例如文风、篇幅、节奏、叙述习惯…", max = 4000, lines = 4) { globalPrompt = it }
+                    Muted("优先级：安全边界 > 本局提示词 > 全局提示词 > 内置默认建议。已接入 AI 主持、助理、AI 队友、上次讲到、行动灵感与结局回访（辅助入口仅取文风与表达偏好）。离开本页会自动保存。")
+                    if (globalPrompt.trim() != p.globalPrompt) {
                         Btn("保存全局提示词", Look.Primary, Icons.Save) {
-                            services.setPrefs(services.prefs.value.copy(globalPrompt = globalPrompt.trim()))
-                            globalPrompt = globalPrompt.trim()
+                            saveGlobalPrompt()
                             app.say("全局提示词已保存，下一轮起生效")
                         }
                     }

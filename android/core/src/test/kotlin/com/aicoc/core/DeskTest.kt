@@ -308,17 +308,54 @@ class DeskTest {
         assertEquals("", json.decodeFromString<Prefs>("{}").globalPrompt)
         val (s, t) = open(quiet())
         val onlyGlobal = Prompts.kp(t.session.state, t.library, "", Limits(32000, 1000), globalPrompt = "冷峻克制")
-        has("# 全局提示词\n冷峻克制", onlyGlobal.system)
-        lacks("# 本局", onlyGlobal.system)
+        has("# 全局提示词", onlyGlobal.system)
+        has("优先于前面内置规则中的默认建议", onlyGlobal.system)
+        has("冷峻克制", onlyGlobal.system)
+        lacks("# 本局提示词", onlyGlobal.system)
+        val onlyGlobalTail = (onlyGlobal.messages.last() as UserMessage).content
+        has("[提示词提醒]", onlyGlobalTail)
+        has("全局提示词：冷峻克制", onlyGlobalTail)
 
         val onlyLocal = Prompts.kp(t.session.state, t.library, "多描写雨声", Limits(32000, 1000))
-        has("# 本局的额外要求\n多描写雨声", onlyLocal.system)
+        has("# 本局提示词（本局的额外要求）", onlyLocal.system)
+        has("多描写雨声", onlyLocal.system)
         lacks("# 全局提示词", onlyLocal.system)
+        val onlyLocalTail = (onlyLocal.messages.last() as UserMessage).content
+        has("本局提示词：多描写雨声", onlyLocalTail)
 
         val both = Prompts.kp(t.session.state, t.library, "本局快节奏", Limits(32000, 1000), globalPrompt = "全局慢热")
-        val gi = both.system.indexOf("# 全局提示词\n全局慢热")
-        val li = both.system.indexOf("# 本局提示词（与全局冲突时以本局为准）\n本局快节奏")
-        assertTrue("global prompt should appear before local prompt in system prefix", gi >= 0 && li > gi)
+        val gi = both.system.indexOf("# 全局提示词")
+        val li = both.system.indexOf("# 本局提示词（与全局冲突时以本局为准）")
+        val mi = both.system.indexOf("\n\n<模组_仅KP可见>")
+        val ci = both.system.indexOf("## 林默")
+        assertTrue("global prompt should appear after character sheets, before local prompt and module cache marker", ci >= 0 && gi > ci && li > gi && mi > li)
+        val bothTail = (both.messages.last() as UserMessage).content
+        has("冲突时以本局提示词为准", bothTail)
+
+        // 长全局提示词不直接全文塞入尾部提醒，而是回指系统提示
+        val longGlobal = "要求" + "细".repeat(320)
+        val longReq = Prompts.kp(t.session.state, t.library, "", Limits(32000, 1000), globalPrompt = longGlobal)
+        val longTail = (longReq.messages.last() as UserMessage).content
+        has("请严格遵守系统提示中的“# 全局提示词”", longTail)
+        lacks(longGlobal, longTail)
+        assertTrue(
+            "historyBudget should shrink when prompt reminder is added",
+            Prompts.historyBudget(t.session.state, t.library, "", Limits(32000, 1000), globalPrompt = "全局慢热") <
+                Prompts.historyBudget(t.session.state, t.library, "", Limits(32000, 1000)),
+        )
+
+        // 辅助入口仅采纳表达与文风偏好，不混入本局 KP 提示词
+        val me = t.session.state.investigators.first()
+        val playerReq = Prompts.player(t.session.state.seats, t.session.log, me.id, Limits(32000, 1000), globalPrompt = "冷峻克制")
+        has("# 全局提示词（表达与文风偏好）", playerReq.system)
+        has("冷峻克制", playerReq.system)
+        has("全局表达偏好：冷峻克制", (playerReq.messages.last() as UserMessage).content)
+        val recapReq = Prompts.recap(t.session.state.seats, t.session.log, me.id, Limits(32000, 1000), globalPrompt = "冷峻克制")
+        has("# 全局提示词（表达与文风偏好）", recapReq.system)
+        val ideasReq = Prompts.ideas(t.session.state.seats, t.session.log, me.id, Limits(32000, 1000), globalPrompt = "冷峻克制")
+        has("# 全局提示词（表达与文风偏好）", ideasReq.system)
+        val endingReq = Prompts.ending(t.session.state, Limits(32000, 1000), globalPrompt = "冷峻克制")
+        has("# 全局提示词（表达与文风偏好）", endingReq.system)
 
         // 修改全局提示词后，已打开的会话在下一轮自动生效
         val mock = MockLlm { _, _ -> Reply("收到。") }

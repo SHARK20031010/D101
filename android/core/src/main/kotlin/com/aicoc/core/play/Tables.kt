@@ -760,7 +760,7 @@ class HostTable private constructor(private val s: Services, game: Game, library
         val hasProfile = withContext(Dispatchers.IO) { s.store.profiles().isNotEmpty() }
         if (!hasProfile) return Prompts.localRecap(session.state.seats, log, viewer)
         val p = s.profileFor(Role.Summary, game)
-        val req = Prompts.recap(session.state.seats, log, viewer, Limits(p.contextTokens, minOf(p.maxTokens, p.contextTokens / 3)), game.system)
+        val req = Prompts.recap(session.state.seats, log, viewer, Limits(p.contextTokens, minOf(p.maxTokens, p.contextTokens / 3)), game.system, s.prefs.value.globalPrompt)
         val res = s.chat(Role.Summary, req, game)
         val text = res.text.trim()
         if (text.isEmpty()) return Prompts.localRecap(session.state.seats, log, viewer)
@@ -823,7 +823,7 @@ class HostTable private constructor(private val s: Services, game: Game, library
         try {
             val text = withContext(job) {
                 val p = s.profileFor(Role.Player, game)
-                val req = Prompts.ideas(state.seats, log, seatId, Limits(p.contextTokens, minOf(p.maxTokens, p.contextTokens / 3)), game.system, shared, avoid, game.limits)
+                val req = Prompts.ideas(state.seats, log, seatId, Limits(p.contextTokens, minOf(p.maxTokens, p.contextTokens / 3)), game.system, shared, avoid, game.limits, s.prefs.value.globalPrompt)
                 s.chatTracked(Role.Player, req, game, {}, {}, { _, _, _ -> }, { profile, tokens ->
                     if (tokens != null && !tokens.empty) synchronized(pendingUsage) { pendingUsage += Triple(Role.Player.key, profile, tokens) }
                 }).text
@@ -866,7 +866,7 @@ class HostTable private constructor(private val s: Services, game: Game, library
     suspend fun writeEnding(): String {
         val p = s.profileFor(Role.Summary, game)
         // 玩家主持方看到的记录里可能有幕后内容，这里一律用大家都能看的
-        return s.chat(Role.Summary, Prompts.ending(publicView().state, Limits(p.contextTokens, minOf(p.maxTokens, p.contextTokens / 3)), game.system), game).text.trim()
+        return s.chat(Role.Summary, Prompts.ending(publicView().state, Limits(p.contextTokens, minOf(p.maxTokens, p.contextTokens / 3)), game.system, s.prefs.value.globalPrompt), game).text.trim()
     }
 
     /** 从全桌公开记录提取战役草稿（供用户审阅后保存）。 */
