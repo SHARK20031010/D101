@@ -70,7 +70,7 @@ data class TokenUsage(val input: Int = 0, val output: Int = 0, val cacheRead: In
 }
 
 @Serializable
-data class Preset(val label: String, val kind: ProviderKind, val baseUrl: String, val local: Boolean = false) {
+data class Preset(val label: String, val kind: ProviderKind, val baseUrl: String, val local: Boolean = false, val headers: Map<String, String>? = null) {
     companion object {
         val all: List<Preset> by lazy { json.decodeFromString(GameData.text("presets.json")) }
     }

@@ -220,7 +220,21 @@ class LlmClient(private val http: OkHttpClient, private val secrets: SecretStore
         } catch (_: IllegalArgumentException) {
             null
         } ?: throw LlmException(LlmErrorKind.Protocol, "这个接口没有提供模型列表，请手动填写模型名")
-        return list.filter { m -> !gemini || (m.get("supportedGenerationMethods") as? JsonArray)?.any { it.str() == "generateContent" } != false }
+        return list.filter { m ->
+            if (gemini) (m.get("supportedGenerationMethods") as? JsonArray)?.any { it.str() == "generateContent" } != false
+            else {
+                // CommandCode 返回 supported_endpoints，OpenCode 返回 api 映射；存在时仅保留匹配当前协议的模型
+                val endpoints = m.get("supported_endpoints") as? JsonArray
+                val api = m.get("api") as? JsonObject
+                val expectedEp = if (p.kind == ProviderKind.Anthropic) "/messages" else "/chat/completions"
+                val expectedApi = if (p.kind == ProviderKind.Anthropic) "messages" else "chat-completions"
+                when {
+                    endpoints != null && endpoints.isNotEmpty() -> endpoints.any { it.str() == expectedEp }
+                    api != null && api.isNotEmpty() -> api.containsKey(expectedApi)
+                    else -> true
+                }
+            }
+        }
             .map { if (gemini) it.get("name").str().removePrefix("models/") else it.get("id").str() }.filter { it.isNotEmpty() }.sorted()
     }
 

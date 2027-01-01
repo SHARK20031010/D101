@@ -30,6 +30,54 @@
   "baseUrl": "https://openrouter.ai/api/v1"
  },
  {
+  "label": "OpenCode Go（OpenAI）",
+  "kind": "openai",
+  "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+  "headers": {
+   "x-opencode-session": "{{session}}"
+  }
+ },
+ {
+  "label": "OpenCode Go（Anthropic）",
+  "kind": "anthropic",
+  "baseUrl": "https://opencode.ai/inference/go/anthropic/v1",
+  "headers": {
+   "x-opencode-session": "{{session}}"
+  }
+ },
+ {
+  "label": "OpenCode（OpenAI 按量）",
+  "kind": "openai",
+  "baseUrl": "https://opencode.ai/inference/openai/v1",
+  "headers": {
+   "x-opencode-session": "{{session}}"
+  }
+ },
+ {
+  "label": "OpenCode（Anthropic 按量）",
+  "kind": "anthropic",
+  "baseUrl": "https://opencode.ai/inference/anthropic/v1",
+  "headers": {
+   "x-opencode-session": "{{session}}"
+  }
+ },
+ {
+  "label": "CommandCode（OpenAI）",
+  "kind": "openai",
+  "baseUrl": "https://api.commandcode.ai/provider/v1",
+  "headers": {
+   "CommandCode-Session-Id": "{{session}}"
+  }
+ },
+ {
+  "label": "CommandCode（Anthropic）",
+  "kind": "anthropic",
+  "baseUrl": "https://api.commandcode.ai/provider/v1",
+  "headers": {
+   "CommandCode-Session-Id": "{{session}}"
+  }
+ },
+ {
   "label": "OpenAI",
   "kind": "openai",
   "baseUrl": "https://api.openai.com/v1"

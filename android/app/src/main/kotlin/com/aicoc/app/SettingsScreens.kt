@@ -271,8 +271,16 @@ class ProfileScreen(app: AppModel, private val initial: LlmProfile?) : Screen(ap
     override fun Content(pad: PaddingValues) = Body(pad) {
         item("main") {
             Panel {
-                Pick("服务商", listOf("" to "自定义") + Preset.all.map { it.label to it.label }, Preset.all.find { it.baseUrl == p.baseUrl }?.label.orEmpty()) { v ->
-                    Preset.all.find { it.label == v }?.let { x -> p = p.copy(name = if (p.name.isEmpty() || Preset.all.any { it.label == p.name }) x.label else p.name, baseUrl = x.baseUrl, kind = x.kind) }
+                Pick("服务商", listOf("" to "自定义") + Preset.all.map { it.label to it.label }, Preset.all.find { it.baseUrl == p.baseUrl && it.kind == p.kind }?.label.orEmpty()) { v ->
+                    Preset.all.find { it.label == v }?.let { x ->
+                        p = p.copy(
+                            name = if (p.name.isEmpty() || Preset.all.any { it.label == p.name }) x.label else p.name,
+                            baseUrl = x.baseUrl,
+                            kind = x.kind,
+                            headers = x.headers,
+                        )
+                        headersText = CustomHeaders.format(x.headers)
+                    }
                 }
                 Field("名称", p.name, placeholder = "自己认得就行", max = 60) { p = p.copy(name = it) }
                 Pick("接口类型", ProviderKind.entries.zip(listOf("OpenAI 兼容", "Anthropic", "Gemini")) { a, b -> a.name to b }, p.kind.name) { p = p.copy(kind = ProviderKind.valueOf(it)) }
