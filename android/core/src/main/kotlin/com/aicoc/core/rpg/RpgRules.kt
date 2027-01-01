@@ -54,6 +54,8 @@ object RpgRules {
         }
         val def = RpgSystem.of(c.system)
         var skill = def.skills[name]
+        val boundRaw = c.skillMeta?.get(name)?.attr.orEmpty().trim()
+        val boundStat = if (boundRaw.isEmpty()) "" else canonical(c.system, boundRaw).takeIf { it in def.stats }.orEmpty()
         if (c.system == RuleSystem.Dnd5e) {
             val prof = proficiency(r.level)
             fun of(stat: String) = mod(r.stats[stat] ?: 10)
@@ -67,19 +69,21 @@ object RpgRules {
             if (name in def.stats) return RpgValue(name, of(name), "$name${signed(of(name))}")
             val mult = r.skills[name] ?: 0
             val extra = if (mult > 0) "${if (mult > 1) "专精" else "熟练"}+${prof * mult}" else ""
-            if (skill != null) return RpgValue(name, of(skill.stat) + prof * mult, "${skill.stat}${signed(of(skill.stat))}${if (extra.isEmpty()) "" else " $extra"}")
-            // 卡上另外写的熟练项，如工具
+            val effStat = boundStat.ifEmpty { skill?.stat.orEmpty() }
+            if (effStat.isNotEmpty()) return RpgValue(name, of(effStat) + prof * mult, "${effStat}${signed(of(effStat))}${if (extra.isEmpty()) "" else " $extra"}")
+            // 卡上另外写的未绑定熟练项，如工具
             if (name in r.skills) return RpgValue(name, prof * mult, extra)
         } else {
             val wound = woundPenalty(c, status)
             val end = if (wound < 0) " 伤势$wound" else ""
             if (name in def.stats) return RpgValue(name, (r.stats[name] ?: 0) + wound, "$name${r.stats[name] ?: 0}$end")
-            // “语言:日语”这样的专精按大类找属性
+            // “语言:日语”这样的专精按大类找属性，优先使用用户绑定的属性
             skill = skill ?: def.skills[name.substringBefore(':')]
-            if (skill != null || name in r.skills) {
-                val stat = skill?.let { r.stats[it.stat] } ?: 0
+            val effStat = boundStat.ifEmpty { skill?.stat.orEmpty() }
+            if (effStat.isNotEmpty() || name in r.skills) {
+                val stat = if (effStat.isEmpty()) 0 else r.stats[effStat] ?: 0
                 val level = r.skills[name] ?: 0
-                return RpgValue(name, stat + level + wound, "${if (skill == null) "" else "${skill.stat}$stat "}$name$level$end")
+                return RpgValue(name, stat + level + wound, "${if (effStat.isEmpty()) "" else "$effStat$stat "}$name$level$end")
             }
         }
         throw CocException("没有“$raw”这一项。属性有：${def.stats.joinToString("、")}；技能有：${def.skills.keys.joinToString("、")}")

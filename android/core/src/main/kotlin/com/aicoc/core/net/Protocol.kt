@@ -224,6 +224,7 @@ data class ItemMsg(
             put("count", d.count)
             put("kind", d.kind.name)
             put("note", d.note.orEmpty())
+            put("effect", d.effect.orEmpty())
             d.weight?.let { put("weight", it) } ?: put("weight", "")
             d.capacity?.let { put("capacity", it) } ?: put("capacity", "")
             put("is_container", d.container)

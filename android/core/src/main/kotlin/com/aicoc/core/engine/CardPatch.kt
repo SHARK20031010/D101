@@ -60,8 +60,16 @@ object CardPatcher {
             if (r.resources.isNotEmpty()) appendLine("资源：${r.resources.joinToString("；") { "${it.name}=${it.cur}/${it.max}(${it.rest.name.lowercase()})" }}")
             if (r.features.isNotEmpty()) appendLine("特性与能力：${r.features.take(2000)}")
         }
-        if (c.weapons.isNotEmpty()) appendLine("武器：${c.weapons.joinToString("；") { "${it.name}[${it.skill} ${it.damage}${if (it.range.isEmpty()) "" else " ${it.range}"}]" }}")
-        if (c.items.isNotEmpty()) appendLine("物品：${c.items.joinToString("；")}")
+        if (c.weapons.isNotEmpty()) appendLine("武器：${c.weapons.joinToString("；") { "${it.name}[${it.skill} ${it.damage}${if (it.range.isEmpty()) "" else " ${it.range}"}${it.note?.takeIf { n -> n.isNotBlank() }?.let { n -> "，$n" }.orEmpty()}]" }}")
+        val held = c.held
+        if (held.isNotEmpty()) appendLine("物品：${held.joinToString("；") { x ->
+            val meta = listOfNotNull(
+                x.note?.takeIf { it.isNotBlank() }?.let { "描述=$it" },
+                x.effect?.takeIf { it.isNotBlank() }?.let { "功能=$it" },
+                if (x.equipped) "已装备" else null,
+            ).joinToString("，")
+            "${Backpack.format(x)}${if (meta.isEmpty()) "" else "[$meta]"}"
+        }}")
         if (c.backstory.isNotEmpty()) appendLine("背景：${c.backstory.take(3000)}")
         c.persona?.takeUnless { it.empty }?.let { appendLine("人设：${it.describe()}") }
     }
@@ -75,20 +83,7 @@ object CardPatcher {
         }.toMap()
     }
 
-    private fun parseWeapons(v: JsonElement, key: String): List<Weapon> =
-        (v.get(key) as? JsonArray).orEmpty().mapNotNull { e ->
-            val name = text(e, "name", 60)
-            if (name.isEmpty()) null
-            else Weapon(
-                name = name,
-                skill = text(e, "skill", 40).ifEmpty { Skills.BRAWL },
-                damage = text(e, "damage", 60),
-                range = text(e, "range", 30),
-                attacks = text(e, "attacks", 20).ifEmpty { "1" },
-                ammo = text(e, "ammo", 20),
-                malfunction = text(e, "malfunction", 10),
-            )
-        }.take(30)
+    private fun parseWeapons(v: JsonElement, key: String, system: RuleSystem): List<Weapon> = GearCodec.parseWeapons(v, system, key, 30)
 
     private fun shortText(s: String, max: Int = 80): String = s.replace('\n', ' ').trim().let { if (it.length <= max) it else it.take(max) + "…" }
 
@@ -299,7 +294,7 @@ object CardPatcher {
         }
 
         // 4. 武器
-        val wAdd = parseWeapons(v, "weapons_add")
+        val wAdd = parseWeapons(v, "weapons_add", c.system)
         val wRm = strings(v, "weapons_remove", 30).toSet()
         if (wAdd.isNotEmpty() || wRm.isNotEmpty()) {
             if (PatchLock.Weapons in locks) warnLocked(PatchLock.Weapons, (wAdd.map { it.name } + wRm).joinToString("、"))
@@ -326,23 +321,64 @@ object CardPatcher {
             }
         }
 
-        // 5. 物品
+        // 5. 物品（兼容 items_add/items_remove 与结构化 bag_add/bag_update/bag_remove）
         val iAdd = strings(v, "items_add", 50)
         val iRm = strings(v, "items_remove", 50)
-        if (iAdd.isNotEmpty() || iRm.isNotEmpty()) {
-            if (PatchLock.Items in locks) warnLocked(PatchLock.Items, (iAdd + iRm).joinToString("、"))
+        val bAdd = GearCodec.parseBagItems(v, "bag_add", c.system, 50)
+        val bUpd = GearCodec.parseBagItems(v, "bag_update", c.system, 50)
+        val bRm = strings(v, "bag_remove", 50)
+        if (iAdd.isNotEmpty() || iRm.isNotEmpty() || bAdd.isNotEmpty() || bUpd.isNotEmpty() || bRm.isNotEmpty()) {
+            if (PatchLock.Items in locks) warnLocked(PatchLock.Items, (iAdd + iRm + bAdd.map { it.name } + bUpd.map { it.name } + bRm).joinToString("、"))
             else {
-                val next = c.items.toMutableList()
-                for (rm in iRm) {
-                    if (next.remove(rm)) changes += PatchChange("删除物品", rm, "已移除")
+                val next = c.held.toMutableList()
+                for (rm in iRm + bRm) {
+                    val idx = next.indexOfFirst { it.id == rm || it.name == rm || Backpack.format(it) == rm }
+                    if (idx >= 0) {
+                        val old = next.removeAt(idx)
+                        changes += PatchChange("删除物品", Backpack.format(old), "已移除")
+                    }
                 }
                 for (add in iAdd) {
-                    if (add !in next && next.size < 100) {
-                        next += add
+                    if (next.none { it.name == add || Backpack.format(it) == add } && next.size < Backpack.MAX_ENTRIES) {
+                        val (nm, cnt) = Backpack.parse(add)
+                        val known = Backpack.known(c.system, nm)
+                        next += BagItem(id = nm, name = nm, count = cnt ?: 1, kind = known?.kind ?: BagKind.Other, weight = known?.weight)
                         changes += PatchChange("新增物品", "（无）", add)
                     }
                 }
-                c = c.withItems(next)
+                if (bAdd.isNotEmpty()) {
+                    val beforeNames = next.map { Backpack.format(it) }.toSet()
+                    val merged = GearCodec.mergeBag(next, bAdd)
+                    next.clear()
+                    next.addAll(merged)
+                    for (x in bAdd) {
+                        val fmt = Backpack.format(x)
+                        if (fmt !in beforeNames) changes += PatchChange("新增物品", "（无）", "$fmt${x.effect?.let { "［$it］" }.orEmpty()}")
+                    }
+                }
+                val bUpdArr = (v.get("bag_update") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+                for (u in bUpd) {
+                    val rawEl = bUpdArr.find { text(it, "name", 200) == u.name }
+                    val idx = next.indexOfFirst { it.name == u.name }
+                    if (idx >= 0) {
+                        val old = next[idx]
+                        val updated = old.copy(
+                            count = if (rawEl != null && rawEl.containsKey("count")) u.count else old.count,
+                            kind = if (u.kind != BagKind.Other) u.kind else old.kind,
+                            weight = if (rawEl != null && rawEl.containsKey("weight")) u.weight else old.weight,
+                            note = u.note ?: old.note,
+                            effect = u.effect ?: old.effect,
+                            equipped = if (rawEl != null && rawEl.containsKey("equipped")) u.equipped else old.equipped,
+                            container = if (rawEl != null && (rawEl.containsKey("container") || rawEl.containsKey("is_container"))) u.container else old.container,
+                            capacity = if (rawEl != null && rawEl.containsKey("capacity")) u.capacity else old.capacity,
+                        )
+                        if (updated != old) {
+                            next[idx] = updated
+                            changes += PatchChange("更新物品·${u.name}", old.effect ?: old.note ?: "基础", updated.effect ?: updated.note ?: "已更新")
+                        }
+                    }
+                }
+                c = c.setBag(next)
             }
         }
 
@@ -399,7 +435,7 @@ object CardPatcher {
             appendLine("修改要求：$req$lockNote")
             appendLine()
             appendLine("只输出确实要修改的字段（未改字段一律省略，不要重写整张卡）。可用字段：")
-            appendLine("""{"set":{"name":"","occupation":"","age":25,"gender":"","residence":"","birthplace":"","era":"","cash":"","backstory":"","origin":"","level":1,"armor":0,"headArmor":0,"hpMax":10,"luck":50,"features":""},"persona":{"cares":"","line":"","voice":"","want":""},"attrs_set":{},"stats_set":{},"skills_set":{},"skills_remove":[],"weapons_add":[{"name":"","skill":"","damage":"","range":""}],"weapons_remove":[],"items_add":[],"items_remove":[],"resources_set":[{"name":"","max":1,"rest":"long"}],"resources_remove":[],"summary":"一句话说明改了什么"}""")
+            appendLine("""{"set":{"name":"","occupation":"","age":25,"gender":"","residence":"","birthplace":"","era":"","cash":"","backstory":"","origin":"","level":1,"armor":0,"headArmor":0,"hpMax":10,"luck":50,"features":""},"persona":{"cares":"","line":"","voice":"","want":""},"attrs_set":{},"stats_set":{},"skills_set":{},"skills_remove":[],"weapons_add":[{"name":"","skill":"","damage":"","range":"","attacks":"1","ammo":"","malfunction":"","note":""}],"weapons_remove":[],"items_add":[],"items_remove":[],"bag_add":[{"name":"","count":1,"kind":"tool","weight":0.5,"equipped":false,"note":"","effect":""}],"bag_update":[{"name":"","kind":"tool","weight":0.5,"note":"","effect":"","equipped":false}],"bag_remove":[],"resources_set":[{"name":"","max":1,"rest":"long"}],"resources_remove":[],"summary":"一句话说明改了什么"}""")
             appendLine(skillRule)
         }
         return askJson(

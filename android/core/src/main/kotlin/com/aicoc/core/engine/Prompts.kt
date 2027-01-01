@@ -29,6 +29,21 @@ object Prompts {
     private fun block(tag: String, body: String) = body.trim().let { if (it.isEmpty()) "" else "<$tag>\n$it\n</$tag>" }
     private fun String.orNull() = ifEmpty { null }
 
+    private fun weaponText(w: Weapon, base: String): String {
+        val extra = listOf(w.range, w.note?.takeIf { it.isNotBlank() }.orEmpty()).filter { it.isNotEmpty() }.joinToString("，")
+        return "${w.name}[$base${if (extra.isEmpty()) "" else " $extra"}]"
+    }
+
+    private fun skillMetaNote(c: Character): String? {
+        val notes = c.skillMeta.orEmpty().entries.filter { (_, m) -> m.attr.isNotBlank() || m.note.isNotBlank() }
+        if (notes.isEmpty()) return null
+        return "专精说明：" + notes.joinToString("；") { (k, m) ->
+            val a = if (m.attr.isBlank()) "" else "绑定${m.attr}"
+            val d = m.note.take(80)
+            "$k（${listOf(a, d).filter { it.isNotEmpty() }.joinToString("，")}）"
+        }
+    }
+
     fun characterSheet(c: Character): String {
         if (c.rpg != null) return rpgSheet(c, c.rpg)
         val d = c.derived
@@ -37,7 +52,8 @@ object Prompts {
             "## ${c.name}（${listOf(c.gender, "${c.age}岁", c.occupation).filter { it.isNotEmpty() }.joinToString("，")}）",
             "属性：${Attr.entries.joinToString(" ") { "${Rules.name(it)}${c.attrs[it]}" }}；移动${d.mov} 体格${d.build} 伤害加值${d.db}",
             skills.orNull()?.let { "技能：$it（未列出的为初始值）" },
-            c.weapons.takeIf { it.isNotEmpty() }?.let { "武器：${it.joinToString("；") { w -> "${w.name}[${w.skill} ${w.damage}]" }}" },
+            skillMetaNote(c),
+            c.weapons.takeIf { it.isNotEmpty() }?.let { "武器：${it.joinToString("；") { w -> weaponText(w, "${w.skill} ${w.damage}".trim()) }}" },
             c.backstory.orNull()?.let { "背景：${it.take(1500)}" },
             c.persona?.describe(),
         )
@@ -55,7 +71,8 @@ object Prompts {
             RpgRules.summary(c).joinToString(" "),
             r.saves.takeIf { it.isNotEmpty() }?.let { "熟练豁免：${it.joinToString("、")}" },
             skills.orNull()?.let { "技能：$it" },
-            c.weapons.takeIf { it.isNotEmpty() }?.let { "武器：${it.joinToString("；") { w -> "${w.name}[${weaponLine(c, w)}${if (w.range.isEmpty()) "" else " ${w.range}"}]" }}" },
+            skillMetaNote(c),
+            c.weapons.takeIf { it.isNotEmpty() }?.let { "武器：${it.joinToString("；") { w -> weaponText(w, weaponLine(c, w)) }}" },
             r.features.orNull()?.let { "能力与特性：${it.take(3000)}" },
             c.backstory.orNull()?.let { "背景：${it.take(1500)}" },
             c.persona?.describe(),

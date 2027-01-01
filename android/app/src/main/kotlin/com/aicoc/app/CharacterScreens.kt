@@ -128,9 +128,9 @@ private class AiCreateScreen(app: AppModel) : Screen(app) {
                 }
                 Muted(step.ifEmpty {
                     when (system) {
-                        RuleSystem.Coc7 -> "属性由程序掷骰，技能点由程序核对，AI 只负责构思和分配。"
+                        RuleSystem.Coc7 -> "属性由程序掷骰，技能点由程序核对，AI 自动构思人设、武器属性与物品描述/功能。"
                         RuleSystem.Custom -> if (rules.isNullOrEmpty()) "请在设想里写明规则：有哪些属性和技能、数值范围、检定用什么骰子。也可以先到资料库导入规则书。" else "选一本规则书，或在设想里写明：有哪些属性和技能、数值范围、检定用什么骰子。"
-                        else -> "AI 负责构思和分配，点数、生命和护甲由程序核对与计算。"
+                        else -> "AI 自动构思人设、武器属性与物品描述/功能，点数、生命和护甲由程序核对与计算。"
                     }
                 })
                 Btn("开始车卡", Look.Primary, Icons.Sparkle, Modifier.fillMaxWidth(), "正在车卡…") {

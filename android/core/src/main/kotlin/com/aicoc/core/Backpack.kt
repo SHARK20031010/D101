@@ -25,6 +25,8 @@ data class BagItem(
     val count: Int = 1,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val kind: BagKind = BagKind.Other,
     val note: String? = null,
+    /** 功能与效果，区别于外观/来历描述 */
+    val effect: String? = null,
     /** 单件重量；为空时按物品表估计 */
     val weight: Double? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val equipped: Boolean = false,
@@ -258,10 +260,11 @@ object Backpack {
         return BagLoad(total, limit, unit(c.system), limit != null && total > limit)
     }
 
-    /** 给模型看的一行：装备中的和容器里的都写明。 */
+    /** 给模型看的一行：装备中的、功能与容器里的都写明。 */
     fun describe(list: List<BagItem>): String = list.filter { it.inside == null }.joinToString("、") { x ->
         val inner = if (x.container) names(list.filter { it.inside == x.id }) else ""
-        "${format(x)}${if (x.equipped) "（装备中）" else ""}${if (inner.isEmpty()) "" else "〔内有 $inner〕"}"
+        val eff = x.effect?.takeIf { it.isNotBlank() }?.let { "［${it.take(80)}］" }.orEmpty()
+        "${format(x)}${if (x.equipped) "（装备中）" else ""}$eff${if (inner.isEmpty()) "" else "〔内有 $inner〕"}"
     }
 
     // ---------- 结团 ----------
@@ -299,6 +302,6 @@ object Backpack {
 
     /** 来自文件或网络的背包必须先过这里。 */
     fun valid(list: List<BagItem>): Boolean = list.size <= MAX_ENTRIES && list.map { it.id }.distinct().size == list.size && list.all(::valid)
-    fun valid(x: BagItem): Boolean = x.id.length in 1..210 && x.name.isNotBlank() && x.name.length <= 200 && x.count in 1..MAX_COUNT && (x.note?.length ?: 0) <= 500 &&
+    fun valid(x: BagItem): Boolean = x.id.length in 1..210 && x.name.isNotBlank() && x.name.length <= 200 && x.count in 1..MAX_COUNT && (x.note?.length ?: 0) <= 500 && (x.effect?.length ?: 0) <= 500 &&
         (x.weight == null || x.weight in 0.0..9999.0) && (x.capacity == null || x.capacity in 0.0..9999.0) && (x.inside?.length ?: 0) <= 210
 }

@@ -86,7 +86,8 @@ class BagView(private val screen: Screen) {
     private fun Summary(system: RuleSystem, x: BagItem, inner: Int) {
         Text(Backpack.format(x), fontWeight = if (x.equipped) FontWeight.SemiBold else null)
         bagMeta(system, x, inner).takeIf { it.isNotEmpty() }?.let { Muted(it) }
-        x.note?.let { Story(it, style = MaterialTheme.typography.bodySmall) }
+        x.note?.takeIf { it.isNotBlank() }?.let { Story(it, style = MaterialTheme.typography.bodySmall) }
+        x.effect?.takeIf { it.isNotBlank() }?.let { Text("功能：$it", style = MaterialTheme.typography.bodySmall) }
     }
 
     @Composable
@@ -105,7 +106,7 @@ class BagView(private val screen: Screen) {
         if (present.size > 1) item("kinds") { Segments(listOf("" to "全部") + bagKinds.filter { it.first in present }.map { it.first.name to it.second }, picked, fill = false) { kind = it } }
         if (s.items.size > 6 || query.isNotEmpty()) item("find") { Field("查找物品", query, max = 40) { query = it } }
         val q = query.trim()
-        fun match(x: BagItem) = (picked.isEmpty() || Backpack.kindOf(system, x).name == picked) && (q.isEmpty() || q in x.name || q in x.note.orEmpty())
+        fun match(x: BagItem) = (picked.isEmpty() || Backpack.kindOf(system, x).name == picked) && (q.isEmpty() || q in x.name || q in x.note.orEmpty() || q in x.effect.orEmpty())
         var shown = 0
         for (x in s.items) {
             if (x.inside != null) continue
@@ -135,6 +136,7 @@ class BagView(private val screen: Screen) {
                     val max = Rules.parseWeaponInt(w.ammo)
                     val ammo = if (coc && max > 0) "弹药 ${s.status?.ammo?.get(w.name) ?: max}/$max" else ""
                     Muted(listOf(if (coc) "${w.skill} ${w.damage}" else Prompts.weaponLine(c, w), w.range, ammo).filter { it.isNotBlank() }.joinToString(" · "))
+                    w.note?.takeIf { it.isNotBlank() }?.let { Muted(it) }
                 }
             }
         }
@@ -198,6 +200,7 @@ class ItemScreen(app: AppModel, private val s: BagSource, private val x: BagItem
     private var count by mutableIntStateOf(x.count)
     private var kind by mutableStateOf(Backpack.kindOf(system, x))
     private var note by mutableStateOf(x.note.orEmpty())
+    private var effect by mutableStateOf(x.effect.orEmpty())
     private var weight by mutableStateOf(num(x.weight))
     private var capacity by mutableStateOf(num(x.capacity))
     private var container by mutableStateOf(x.container)
@@ -218,7 +221,8 @@ class ItemScreen(app: AppModel, private val s: BagSource, private val x: BagItem
         item("info") {
             Panel {
                 Muted(listOf("共 ${x.count} 件", bagMeta(system, x, s.items.count { it.inside == x.id })).filter { it.isNotEmpty() }.joinToString(" · "))
-                x.note?.let { Story(it) }
+                x.note?.takeIf { it.isNotBlank() }?.let { Story(it) }
+                x.effect?.takeIf { it.isNotBlank() }?.let { Text("功能：$it", style = MaterialTheme.typography.bodyMedium) }
                 if (x.count > 1) {
                     NumBox("操作数量", n, range = 1..x.count) { n = it }
                     Muted("转交、放入公共物品、丢弃和存放时使用这个数量")
@@ -259,14 +263,15 @@ class ItemScreen(app: AppModel, private val s: BagSource, private val x: BagItem
                 Pick("分类", bagKinds.map { it.first.name to it.second }, kind.name) { kind = BagKind.valueOf(it) }
                 val guess = Backpack.known(system, x.name)?.weight
                 Field("单件重量（${Backpack.unit(system)}）", weight, hint = if (guess == null) "留空不计" else "留空按 ${Backpack.number(guess)} 计", max = 8, keyboard = KeyboardType.Decimal) { weight = it }
-                Field("说明", note, placeholder = "来历、效果或剩余次数", max = 500, lines = 3) { note = it }
+                Field("描述", note, placeholder = "外观、来历或材质", max = 500, lines = 2) { note = it }
+                Field("功能 / 效果", effect, placeholder = "具体用途、效果或剩余次数", max = 500, lines = 2) { effect = it }
                 CheckRow("可以装别的东西（容器）", container) { container = it }
                 if (container) Field("容器容量（${Backpack.unit(system)}）", capacity, hint = "留空表示不限", max = 8, keyboard = KeyboardType.Decimal) { capacity = it }
                 Btn("保存修改", Look.Primary, Icons.Save) {
                     // 分类没有手动改过时继续由物品表决定
                     val k = if (kind == Backpack.kindOf(system, x)) x.kind else kind
                     if (name.isBlank()) throw CocException("请填写物品名称")
-                    run(ItemMsg("edit", x.id, detail = x.copy(name = name.trim(), count = count, kind = k, note = note.trim().ifEmpty { null }, weight = read(weight, "重量"), capacity = read(capacity, "容量"), container = container)))
+                    run(ItemMsg("edit", x.id, detail = x.copy(name = name.trim(), count = count, kind = k, note = note.trim().ifEmpty { null }, effect = effect.trim().ifEmpty { null }, weight = read(weight, "重量"), capacity = read(capacity, "容量"), container = container)))
                 }
             }
         }

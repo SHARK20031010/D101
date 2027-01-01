@@ -33,6 +33,8 @@ data class Weapon(
     val attacks: String = "1",
     val ammo: String = "",
     val malfunction: String = "",
+    /** 武器特性、外观或附加效果 */
+    val note: String? = null,
 )
 
 @Serializable
@@ -74,8 +76,19 @@ data class Character(
     val carryMax: Double? = null,
     /** 立场与心事；没有填写时为空 */
     val persona: Persona? = null,
+    /** 自定义或补充技能/专精的绑定属性、初始值与描述 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val skillMeta: Map<String, SkillMeta>? = null,
 ) {
     val held: List<BagItem> get() = Backpack.of(items, bag)
+
+    /** 写回结构化背包，并同步纯文本 items 兼容旧版。 */
+    fun setBag(list: List<BagItem>): Character {
+        val (textItems, kept) = Backpack.write(list)
+        return copy(items = textItems, bag = kept)
+    }
+
+    /** CoC7 技能基础值，优先采用自定义专精填写的初始值。 */
+    fun skillBase(name: String): Int = skillMeta?.get(name)?.base ?: Skills.base(name, attrs)
 
     /** 用户按行编辑文字后，把原有细节对齐过来。 */
     fun withItems(lines: List<String>): Character {
@@ -100,8 +113,14 @@ data class Character(
         need(score(luck) && score(hp) && score(mp) && score(san) && score(hpMax) && score(mpMax), "当前状态")
         need(skills.size <= 300 && skills.all { it.key.length in 1..60 && score(it.value) }, "技能")
         need(
+            skillMeta == null || (skillMeta.size <= 300 && skillMeta.all { (k, m) ->
+                k.length in 1..60 && m.attr.length <= 40 && m.note.length <= 300 && (m.base == null || m.base in 0..99)
+            }),
+            "专精说明",
+        )
+        need(
             weapons.size <= 30 && weapons.all {
-                it.name.length <= 60 && it.skill.length <= 40 && it.damage.length <= 60 && it.range.length <= 30 && it.attacks.length <= 20 && it.ammo.length <= 20 && it.malfunction.length <= 10
+                it.name.length <= 60 && it.skill.length <= 40 && it.damage.length <= 60 && it.range.length <= 30 && it.attacks.length <= 20 && it.ammo.length <= 20 && it.malfunction.length <= 10 && (it.note?.length ?: 0) <= 500
             },
             "武器",
         )
@@ -299,7 +318,7 @@ object Sheet {
     fun resolve(c: Character, raw: String, status: Status? = null): Resolved = when (val a = Skills.attrOf(raw)) {
         "LUCK" -> Resolved("幸运", status?.luck ?: c.luck, ValueKind.Luck)
         "SAN" -> Resolved("理智", status?.san ?: c.san, ValueKind.San)
-        null -> Skills.normalize(raw).let { Resolved(it, status?.skills?.get(it) ?: c.skills[it] ?: Skills.base(it, c.attrs), ValueKind.Skill) }
+        null -> Skills.normalize(raw).let { Resolved(it, status?.skills?.get(it) ?: c.skills[it] ?: c.skillBase(it), ValueKind.Skill) }
         else -> Resolved(raw.trim(), c.attrs[Attr.valueOf(a)], ValueKind.Attr)
     }
 

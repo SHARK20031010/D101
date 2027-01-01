@@ -130,6 +130,7 @@ internal object ItemActions {
                         name = a.str("name", x.name).trim(), count = count ?: x.count,
                         kind = BagKind.entries.find { it.name.equals(a.str("kind", x.kind.name), ignoreCase = true) } ?: throw CocException("没有这种物品分类"),
                         note = a.str("note", x.note.orEmpty()).trim().ifEmpty { null },
+                        effect = a.str("effect", x.effect.orEmpty()).trim().ifEmpty { null },
                         weight = a.number("weight", x.weight), capacity = a.number("capacity", x.capacity), container = a.bool("is_container", x.container),
                     )
                     if (next.container) next = next.copy(inside = null)

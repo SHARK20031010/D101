@@ -99,7 +99,7 @@ object AiLibrary {
         if (o.system != RuleSystem.Coc7) return RpgLibrary.create(ask, o)
         o.onStep("构思人物")
         val fixedName = o.keep?.name.orEmpty()
-        val (persona, occ) = askJson(
+        val (persona, occ, initialBag, initialWeapons) = askJson(
             ask,
             "你在为《克苏鲁的呼唤》第七版设计一名调查员。人物应是有血有肉的普通人，有一个卷入调查的理由，没有超自然能力。",
             listOfNotNull(
@@ -107,7 +107,9 @@ object AiLibrary {
                 "玩家的设想：${o.concept.trim().ifEmpty { "没有特别要求，请自由发挥" }}",
                 fixedName.ifEmpty { null }?.let { "姓名固定为：$it" },
                 "可选职业（occupation 必须是其中之一）：${GameData.rules.occupations.joinToString("、") { it.name }}",
-                "输出字段：name 姓名，age 年龄(15-89 的整数)，gender，occupation，residence 住地，birthplace 故乡，backstory 背景（300 字左右，含信念、重要之人、宝贵之物、特质），items 随身物品（字符串数组）",
+                "输出字段：name 姓名，age 年龄(15-89 的整数)，gender，occupation，residence 住地，birthplace 故乡，backstory 背景（300 字左右，含信念、重要之人、宝贵之物、特质），",
+                """items 随身物品（结构化数组，每件尽量写全）：[{"name":"物品名","count":1,"kind":"tool/consumable/document/valuable/armor/weapon/other","weight":0.5,"equipped":false,"container":false,"note":"外观或来历","effect":"具体功能与用途"}]，""",
+                """weapons 武器（必须根据玩家设想与时代生成对应武器及准确属性；若设想指明了武器就严格生成它）：[{"name":"武器名","skill":"CoC7技能名如射击:手枪、射击:步枪/霰弹枪、格斗:斗殴、格斗:剑","damage":"伤害表达式如1D10、1D3+DB","range":"射程如15米或近战","attacks":"1","ammo":"弹匣容量","malfunction":"故障值如100","note":"特性/外观/说明"}]""",
             ).joinToString("\n"),
         ) { v ->
             val name = text(v, "name", 60).ifEmpty { throw CocException("缺少 name") }
@@ -115,10 +117,13 @@ object AiLibrary {
             if (age !in 15..89) throw CocException("age 须在 15–89 之间")
             val job = text(v, "occupation", 60)
             val found = Chargen.find(job) ?: throw CocException("职业“$job”不在可选列表里")
-            CardDraft(
+            val bag = GearCodec.parseBagItems(v, "items", RuleSystem.Coc7, 20)
+            val weapons = GearCodec.parseWeapons(v, RuleSystem.Coc7, "weapons", 10)
+            val draft = CardDraft(
                 CardSource.Ai, name = name, age = age, gender = text(v, "gender", 20), residence = text(v, "residence", 100), birthplace = text(v, "birthplace", 100),
-                backstory = text(v, "backstory", 6000), items = strings(v, "items", 20),
-            ) to found
+                backstory = text(v, "backstory", 6000), items = bag.map(Backpack::format),
+            )
+            Quad(draft, found, bag, weapons)
         }
 
         o.onStep("掷属性")
@@ -140,6 +145,8 @@ object AiLibrary {
         val op = Chargen.occupationPoints(occ, attrs)
         val ip = Chargen.interestPoints(attrs)
         var last: Allocation? = null
+        var finalWeapons = initialWeapons
+        val weaponHint = if (initialWeapons.isEmpty()) "" else "\n已选武器：${initialWeapons.joinToString("、") { "${it.name}(${it.skill})" }}；若合适请在对应战斗技能上投入点数。"
         val allocation = try {
             askJson(
                 ask,
@@ -150,8 +157,8 @@ object AiLibrary {
                 |职业点 $op，只能用于本职技能和信用评级。本职技能：${Chargen.describe(occ)}。信用评级最终值须在 ${occ.credit[0]}–${occ.credit[1]}。
                 |兴趣点 $ip，可用于除克苏鲁神话外的任何技能。
                 |技能初始值：${Skills.all.joinToString(" ") { "$it${Skills.base(it, attrs)}" }}
-                |有专精的技能写作“大类:专精”，如 技艺:摄影、科学:化学、外语:法语、生存:森林。
-                |输出 {"occupation": {"技能名": 投入点数}, "interest": {"技能名": 投入点数}}。写投入的点数，不是最终值。两类点数都要用完，单项最终值不超过 90。
+                |有专精的技能写作“大类:专精”，如 技艺:摄影、科学:化学、外语:法语、生存:森林。$weaponHint
+                |输出 {"occupation": {"技能名": 投入点数}, "interest": {"技能名": 投入点数}, "weapons": [可选，仅当需要修正武器属性或技能匹配时填写完整武器对象]}。写投入的点数，不是最终值。两类点数都要用完，单项最终值不超过 90。
                 """.trimMargin(),
             ) { v ->
                 fun points(key: String) = numbers(v, key).filter { it.second > 0 }.groupBy({ Skills.normalize(it.first) }, { it.second }).mapValues { it.value.sum() }
@@ -161,7 +168,11 @@ object AiLibrary {
                 val errors = r.errors.toMutableList()
                 if (r.occupationLeft > 0) errors += "职业点还剩 ${r.occupationLeft} 点没用"
                 if (r.interestLeft > 0) errors += "兴趣点还剩 ${r.interestLeft} 点没用"
-                if (errors.isEmpty()) x else throw CocException(errors.joinToString("\n"))
+                if (errors.isEmpty()) {
+                    val overrideWeapons = GearCodec.parseWeapons(v, RuleSystem.Coc7, "weapons", 10)
+                    if (overrideWeapons.isNotEmpty()) finalWeapons = overrideWeapons
+                    x
+                } else throw CocException(errors.joinToString("\n"))
             }
         } catch (e: LlmException) {
             val wanted = last
@@ -172,10 +183,12 @@ object AiLibrary {
 
         val card = Character.create(fixedName.trim().take(60).ifEmpty { persona.name!! }, attrs, years, Chargen.skillValues(attrs, allocation)).copy(
             source = CardSource.Ai, occupation = occ.name, era = o.era.take(30), gender = persona.gender.orEmpty(), residence = persona.residence.orEmpty(), birthplace = persona.birthplace.orEmpty(),
-            items = persona.items, luck = luck, avatar = o.keep?.avatar, backstory = o.keep?.backstory.orEmpty().take(20000).ifEmpty { persona.backstory },
-        )
+            weapons = finalWeapons, luck = luck, avatar = o.keep?.avatar, backstory = o.keep?.backstory.orEmpty().take(20000).ifEmpty { persona.backstory },
+        ).setBag(initialBag)
         return AiCard(card, notes)
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     // ---------- 整理角色卡文本 ----------
 
@@ -199,8 +212,7 @@ object AiLibrary {
             )
             for ((k, n) in numbers(v, "attrs")) Drafts.put(x, k, n)
             for ((k, n) in numbers(v, "skills")) Drafts.put(x, k, n, true)
-            x.weapons = (v.get("weapons") as? JsonArray).orEmpty().filter { text(it, "name", 60).isNotEmpty() }.take(30)
-                .map { Weapon(text(it, "name", 60), Skills.normalize(text(it, "skill", 40)).take(40).ifEmpty { Skills.BRAWL }, text(it, "damage", 60), text(it, "range", 30)) }
+            x.weapons = GearCodec.parseWeapons(v, RuleSystem.Coc7, "weapons", 30)
             x
         }
         d.warnings += "这张卡由 AI 整理，请对照原文件核对数值"

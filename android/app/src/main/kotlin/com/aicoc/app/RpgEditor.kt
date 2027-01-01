@@ -1,6 +1,7 @@
 package com.aicoc.app
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
@@ -11,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -19,7 +21,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.aicoc.core.Character
-import com.aicoc.core.Persona
 import com.aicoc.core.CocException
 import com.aicoc.core.RestKind
 import com.aicoc.core.RpgChargen
@@ -28,6 +29,8 @@ import com.aicoc.core.RpgRules
 import com.aicoc.core.RpgSheet
 import com.aicoc.core.RpgSystem
 import com.aicoc.core.RuleSystem
+import com.aicoc.core.SkillCatalog
+import com.aicoc.core.SkillMeta
 import com.aicoc.core.Weapon
 
 interface CardEditor {
@@ -45,7 +48,7 @@ fun cardEditor(app: AppModel, c: Character): CardEditor = if (c.rpg == null) Cha
 
 fun lines(text: String): List<String> = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
 
-/** D&D、赛博朋克和通用规则的角色卡编辑器。 */
+/** D&D、赛博朋克和通用规则的角色卡编辑器：全量分类技能、自定义专精属性绑定与描述、逐条物品卡片。 */
 class RpgEditor(private val app: AppModel, character: Character) : CardEditor {
     private val system = character.system
     private val def = RpgSystem.of(system)
@@ -54,40 +57,60 @@ class RpgEditor(private val app: AppModel, character: Character) : CardEditor {
     private val free = system == RuleSystem.Custom
     private var saved by mutableStateOf(character)
     private var c by mutableStateOf(character)
-    private var items by mutableStateOf(character.items.joinToString("\n"))
     private var filter by mutableStateOf("")
     private var statName by mutableStateOf("")
-    private var skillName by mutableStateOf("")
-
-    /** 学过的在前，手动添加的插到最前；编辑时顺序不变 */
-    private var names by mutableStateOf(character.rpg!!.skills.let { mine -> (def.skills.keys + mine.keys).distinct().sortedByDescending { mine[it] ?: 0 } })
+    private val expanded = mutableStateMapOf<String, Boolean>()
 
     private val r: RpgSheet get() = c.rpg!!
     private fun sheet(change: (RpgSheet) -> RpgSheet) {
         c = c.copy(rpg = change(r))
     }
 
-    override val dirty get() = c != saved || items != saved.items.joinToString("\n")
+    override val dirty get() = c != saved
 
     override fun result(): Character {
         val name = c.name.trim().ifEmpty { throw CocException("请填写姓名") }
         if (c.hp > c.derived.hpMax) throw CocException("当前生命不能超过上限")
-        return c.copy(name = name).withItems(lines(items)).validated()
+        return c.copy(name = name).validated()
     }
 
     override fun apply(r: Character) {
         c = r
-        items = r.items.joinToString("\n")
-        val mine = r.rpg!!.skills
-        names = (names + mine.keys).distinct()
     }
 
     override fun saved(r: Character) {
         c = r
         saved = r
-        items = r.items.joinToString("\n")
-        val mine = r.rpg!!.skills
-        names = (names + mine.keys).distinct()
+    }
+
+    private fun groupedSkills(): List<Pair<String, List<String>>> {
+        val q = filter.trim()
+        val all = SkillCatalog.allNames(c).filter { name ->
+            q.isEmpty() || q in name || q in SkillCatalog.desc(c, name) || q in SkillCatalog.boundAttr(c, name)
+        }
+        return all.groupBy { SkillCatalog.category(c, it) }
+            .entries
+            .sortedByDescending { (_, list) -> list.count { (r.skills[it] ?: 0) > 0 } }
+            .map { (cat, list) -> cat to list.sortedWith(compareByDescending<String> { r.skills[it] ?: 0 }.thenBy { it }) }
+    }
+
+    private fun isCatExpanded(cat: String, list: List<String>, idx: Int): Boolean {
+        if (filter.isNotBlank()) return true
+        return expanded[cat] ?: (idx == 0 || list.any { (r.skills[it] ?: 0) > 0 })
+    }
+
+    private fun addCustomSkill(name: String, meta: SkillMeta) {
+        val nextMeta = c.skillMeta.orEmpty() + (name to meta)
+        val cur = r.skills[name] ?: if (free) 0 else 1
+        c = c.copy(rpg = r.copy(skills = r.skills + (name to cur)), skillMeta = nextMeta)
+        val cat = SkillCatalog.category(c, name)
+        expanded[cat] = true
+        app.say("已添加“$name”")
+    }
+
+    private fun removeCustomSkill(name: String) {
+        val nextMeta = (c.skillMeta.orEmpty() - name).ifEmpty { null }
+        c = c.copy(rpg = r.copy(skills = r.skills - name), skillMeta = nextMeta)
     }
 
     override fun LazyListScope.view() {
@@ -95,24 +118,56 @@ class RpgEditor(private val app: AppModel, character: Character) : CardEditor {
         if (free) item("stats") { Pairs("属性", "属性名", r.stats, statName, { statName = it }) { m -> sheet { it.copy(stats = m) } } }
         else item("stats") { Stats() }
         item("state") { State() }
-        if (free) item("skills") { Pairs("技能", "技能名", r.skills, skillName, { skillName = it }) { m -> sheet { it.copy(skills = m) } } }
+        if (free) item("skills") { CustomSkills() }
         else {
-            item("skill-head") { SkillHead() }
-            items(names.filter { filter.trim() in it }, { "skill-$it" }) { Skill(it) }
+            val groups = groupedSkills()
+            val allOpen = groups.isNotEmpty() && groups.mapIndexed { idx, (cat, list) -> isCatExpanded(cat, list, idx) }.all { it }
+            item("skill-head") {
+                Panel(
+                    "技能（全量分类）",
+                    right = {
+                        PlainBtn(if (allOpen) "全部折叠" else "全部展开", Look.Text) {
+                            val target = !allOpen
+                            for ((cat, _) in groups) expanded[cat] = target
+                        }
+                    },
+                ) {
+                    Field("查找技能 / 描述 / 属性", filter, max = 40) { filter = it }
+                    SpecialtyAddPanel(c, ::addCustomSkill)
+                }
+            }
+            groups.forEachIndexed { idx, (cat, list) ->
+                val active = list.count { (r.skills[it] ?: 0) > 0 }
+                val open = isCatExpanded(cat, list, idx)
+                item("cat-$cat") {
+                    CategoryBar(cat, list.size, active, open) { expanded[cat] = !open }
+                }
+                if (open) items(list, { "skill-$cat-$it" }) { Skill(it) }
+            }
         }
         item("weapons") {
             when {
-                dnd -> WeaponList(c.weapons, Weapon("新武器", "力量", "1D8"), "攻击属性", "技能栏写攻击所用的属性：力量、敏捷，或“灵巧”取较高的一项；魔法武器写“力量+1”。伤害只写骰子，属性加值会自动加上。") { c = c.copy(weapons = it) }
-                cp -> WeaponList(c.weapons, Weapon("新武器", "手枪", "3D6"), "技能", "技能栏写攻击所用的技能，精良武器可以写“手枪+1”。") { c = c.copy(weapons = it) }
+                dnd -> WeaponList(c.weapons, Weapon("新武器", "力量", "1D8"), "攻击属性", "技能栏写攻击属性：力量、敏捷或“灵巧”（取较高者）；魔法武器写“力量+1”。伤害只写骰子，属性加值自动加上。") { c = c.copy(weapons = it) }
+                cp -> WeaponList(c.weapons, Weapon("新武器", "手枪", "3D6"), "技能", "技能栏写攻击所用的技能，精良武器可写“手枪+1”。") { c = c.copy(weapons = it) }
                 else -> WeaponList(c.weapons, Weapon("新武器", "", "1D6"), "技能或属性", "伤害写成骰子，如 1D8+2。") { c = c.copy(weapons = it) }
             }
         }
         item("resources") { Resources() }
-        item("story") {
-            StoryPanel(c, items, { items = it }, { c = it }) {
-                Field(if (dnd) "能力、专长与法术" else if (cp) "义体、装备与人脉" else "能力与特性", r.features, hint = "AI 主持时会读到这里，写清效果会更准确。", max = 20000, lines = 4, story = true) { v -> sheet { it.copy(features = v) } }
+        item("features") {
+            Panel(if (dnd) "能力、专长与法术" else if (cp) "义体、装备与人脉" else "能力与特性") {
+                Field(
+                    if (dnd) "能力、专长与法术" else if (cp) "义体、装备与人脉" else "能力与特性",
+                    r.features,
+                    hint = "AI 主持时会读到这里，写清效果会更准确。",
+                    max = 20000,
+                    lines = 4,
+                    story = true,
+                ) { v -> sheet { it.copy(features = v) } }
             }
         }
+        item("gear") { GearPanel(app, c) { c = it } }
+        item("backstory") { BackstoryPanel(c, { c = it }) { app.open(CardPatchScreen(app, result()) { apply(it) }) } }
+        item("persona") { PersonaPanel(c) { c = it } }
     }
 
     @Composable
@@ -173,7 +228,7 @@ class RpgEditor(private val app: AppModel, character: Character) : CardEditor {
         if (more.isNotEmpty()) Muted(more.joinToString("　"))
     }
 
-    /** 通用规则的属性与技能：名称和数值都可以自己定。 */
+    /** 通用规则的属性。 */
     @Composable
     private fun Pairs(title: String, label: String, all: Map<String, Int>, name: String, onName: (String) -> Unit, set: (Map<String, Int>) -> Unit) = Panel(title) {
         if (all.isEmpty()) Muted("还没有$title。")
@@ -192,37 +247,47 @@ class RpgEditor(private val app: AppModel, character: Character) : CardEditor {
         }
     }
 
+    /** 通用规则的技能：支持绑定属性与描述。 */
+    @Composable
+    private fun CustomSkills() = Panel("技能与专精") {
+        if (r.skills.isEmpty()) Muted("还没有技能。")
+        for ((k, v) in r.skills) {
+            val attr = SkillCatalog.boundAttr(c, k)
+            val desc = SkillCatalog.desc(c, k)
+            Tile {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
+                        Text(if (attr.isEmpty()) k else "$k · $attr", fontWeight = FontWeight.Medium)
+                        if (desc.isNotEmpty()) Muted(desc)
+                    }
+                    NumBox(k, v, Modifier.width(72.dp), -999..999) { n -> sheet { it.copy(skills = it.skills + (k to n)) } }
+                    IconBtn(Icons.Delete, "删除$k") { removeCustomSkill(k) }
+                }
+            }
+        }
+        SpecialtyAddPanel(c, ::addCustomSkill)
+    }
+
     // ---------- 技能 ----------
 
     private fun skill(k: String, v: Int) = sheet { it.copy(skills = if (v == 0 && k in def.skills) it.skills - k else it.skills + (k to v)) }
 
     @Composable
-    private fun SkillHead() = Panel("技能") {
-        Field("查找技能", filter, max = 40) { filter = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Field(if (dnd) "添加其他熟练项" else "添加专精", skillName, Modifier.weight(1f), placeholder = if (dnd) "如 盗贼工具" else "如 语言:日语", max = 40) { skillName = it }
-            PlainBtn("添加", enabled = skillName.isNotBlank()) {
-                val k = RpgRules.canonical(system, skillName)
-                if (k.isNotEmpty() && k !in names) {
-                    skill(k, 1)
-                    names = listOf(k) + names
-                }
-                skillName = ""
-            }
-        }
-    }
-
-    @Composable
     private fun Skill(k: String) = Tile(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        val stat = def.skills[k.substringBefore(':')]?.stat.orEmpty()
+        val stat = SkillCatalog.boundAttr(c, k)
+        val desc = SkillCatalog.desc(c, k)
         val v = r.skills[k] ?: 0
+        val custom = k !in def.skills
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(k, Modifier.weight(1f), fontWeight = if (v > 0) FontWeight.SemiBold else null)
-            Muted(stat)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
+                Text(if (stat.isEmpty()) k else "$k · $stat", fontWeight = if (v > 0) FontWeight.SemiBold else null)
+                if (desc.isNotEmpty()) Muted(desc)
+            }
             if (dnd) ChipPick(k, listOf("0" to "未熟练", "1" to "熟练", "2" to "专精"), "${v.coerceIn(0, 2)}") { skill(k, it.toInt()) }
             else NumBox(k, v, Modifier.width(60.dp), 0..20) { skill(k, it) }
             val total = if (stat.isEmpty() && k !in r.skills) "" else RpgRules.resolve(c, k).modifier.let { if (dnd) RpgRules.signed(it) else "$it" }
-            Text(total, Modifier.width(32.dp), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End)
+            Text(total, Modifier.width(34.dp), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End)
+            if (custom) IconBtn(Icons.Delete, "删除$k") { removeCustomSkill(k) }
         }
     }
 
@@ -280,23 +345,13 @@ fun WeaponList(all: List<Weapon>, fresh: Weapon, skill: String, hint: String, se
                     Field("伤害", w.damage, Modifier.weight(1f), max = 60) { edit(w.copy(damage = it)) }
                     Field("射程", w.range, Modifier.weight(1f), max = 30) { edit(w.copy(range = it)) }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Field("次数", w.attacks, Modifier.weight(1f), max = 20) { edit(w.copy(attacks = it)) }
+                    Field("弹药", w.ammo, Modifier.weight(1f), max = 20) { edit(w.copy(ammo = it)) }
+                    Field("故障", w.malfunction, Modifier.weight(1f), max = 10) { edit(w.copy(malfunction = it)) }
+                }
+                Field("特性 / 描述", w.note.orEmpty(), placeholder = "例如：银质镀层、可消音、魔法+1、破甲", max = 500, lines = 2) { edit(w.copy(note = it.ifEmpty { null })) }
             }
         }
         Muted(hint)
     }
-
-@Composable
-fun StoryPanel(c: Character, items: String, onItems: (String) -> Unit, set: (Character) -> Unit, first: @Composable () -> Unit = {}) = Panel("物品与背景") {
-    first()
-    Field("随身物品", items, hint = "每行一件，数量写作“绷带×3”。分类、重量和容器在“背包”里整理。", max = 20000, lines = 3, onChange = onItems)
-    Field("现金与资产", c.cash) { set(c.copy(cash = it)) }
-    Field("背景故事", c.backstory, max = 20000, lines = 6, story = true) { set(c.copy(backstory = it)) }
-    Strong("立场")
-    Muted("可以不填，主要给 AI 扮演的同伴用。只有本人和 KP 看得到。")
-    val p = c.persona ?: Persona()
-    fun put(next: Persona) = set(c.copy(persona = next.takeIf { !it.empty }))
-    Field("在意的事", p.cares, placeholder = "例如：失踪的妹妹", max = Persona.MAX) { put(p.copy(cares = it)) }
-    Field("底线", p.line, placeholder = "例如：不伤害病人", max = Persona.MAX) { put(p.copy(line = it)) }
-    Field("说话习惯", p.voice, placeholder = "例如：紧张时会讲冷笑话", max = Persona.MAX) { put(p.copy(voice = it)) }
-    Field("心事", p.want, placeholder = "例如：想找回父亲的怀表", max = Persona.MAX) { put(p.copy(want = it)) }
-}
