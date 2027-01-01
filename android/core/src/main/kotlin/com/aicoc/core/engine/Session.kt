@@ -456,7 +456,7 @@ class Session(private val o: SessionOptions) {
             val activeTools = if (allowTools) tools() else emptyList()
             setProgress("等待模型响应", step + 1)
             val r = try {
-                stream(Role.Kp, ChatRequest(request.system, request.messages + added, activeTools), Seat.KP, step = step + 1, to = state.focusGroup?.seats) { narrate(it) }
+                stream(Role.Kp, request.copy(messages = request.messages + added, tools = activeTools), Seat.KP, step = step + 1, to = state.focusGroup?.seats) { narrate(it) }
             } catch (e: CancellationException) {
                 if (!interrupted()) throw e
                 held = true
@@ -527,7 +527,7 @@ class Session(private val o: SessionOptions) {
             val added = mutableListOf<ChatMessage>()
             for (step in 0 until 5) {
                 setProgress("助理思考中", step + 1)
-                val r = stream(Role.Kp, ChatRequest(request.system, request.messages + added, lookups), Seat.KP, true, step + 1) { save(it) }
+                val r = stream(Role.Kp, request.copy(messages = request.messages + added, tools = lookups), Seat.KP, true, step + 1) { save(it) }
                 if (r.toolCalls.isEmpty()) {
                     if (r.text.isBlank()) throw LlmException(LlmErrorKind.Protocol, "模型没有输出内容，可以重试")
                     save(r.text)

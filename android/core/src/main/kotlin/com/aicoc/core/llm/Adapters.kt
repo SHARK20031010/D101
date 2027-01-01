@@ -16,7 +16,7 @@ import kotlinx.serialization.json.put
 import java.net.URLEncoder
 import java.util.TreeMap
 
-internal class WireRequest(val url: String, val headers: Map<String, String>, val body: JsonObject)
+internal class WireRequest(val url: String, val headers: Map<String, String>, val body: JsonObject, val customHeaders: Set<String> = emptySet())
 
 internal interface StreamReader {
     fun event(e: JsonElement)
@@ -124,7 +124,8 @@ internal object OpenAiAdapter : Adapter() {
                 }
             }))
         }
-        return WireRequest(url, if (key == null) emptyMap() else mapOf("Authorization" to "Bearer $key"), body)
+        val (headers, custom) = CustomHeaders.merge(if (key == null) emptyMap() else mapOf("Authorization" to "Bearer $key"), p, r.sessionId)
+        return WireRequest(url, headers, body, custom)
     }
 
     private class Call {
@@ -297,10 +298,12 @@ internal object AnthropicAdapter : Adapter() {
                 }
             }))
         }
-        return WireRequest(joinBase(p.baseUrl, "v1", "/messages"), buildMap {
+        val builtIn = buildMap {
             put("anthropic-version", "2023-06-01")
             if (key != null) put("x-api-key", key)
-        }, body)
+        }
+        val (headers, custom) = CustomHeaders.merge(builtIn, p, r.sessionId)
+        return WireRequest(joinBase(p.baseUrl, "v1", "/messages"), headers, body, custom)
     }
 
     private class Block(val start: JsonObject) {
@@ -464,7 +467,8 @@ internal object GeminiAdapter : Adapter() {
             })
         }
         val model = URLEncoder.encode(p.model.removePrefix("models/"), "UTF-8").replace("+", "%20")
-        return WireRequest(joinBase(p.baseUrl, "v1beta", "/models/$model:streamGenerateContent?alt=sse"), if (key == null) emptyMap() else mapOf("x-goog-api-key" to key), body)
+        val (headers, custom) = CustomHeaders.merge(if (key == null) emptyMap() else mapOf("x-goog-api-key" to key), p, r.sessionId)
+        return WireRequest(joinBase(p.baseUrl, "v1beta", "/models/$model:streamGenerateContent?alt=sse"), headers, body, custom)
     }
 
     override fun reader(p: LlmProfile, onText: (String) -> Unit, onThinking: () -> Unit) = object : StreamReader {

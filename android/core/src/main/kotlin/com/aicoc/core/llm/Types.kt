@@ -8,6 +8,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import java.util.Locale
 
 @Serializable
 enum class ProviderKind {
@@ -42,6 +43,8 @@ data class LlmProfile(
     val priceCache: Double? = null,
     val priceOutput: Double? = null,
     val priceUnit: String = "¥",
+    /** 可选的自定义 HTTP 请求头（键为头名，值为头值）；同名时覆盖内置鉴权头或版本头 */
+    val headers: Map<String, String>? = null,
     /** 密钥本身只存在系统安全存储里 */
     val hasKey: Boolean = false,
 ) {
@@ -102,7 +105,7 @@ data class ToolMessage(val callId: String, val name: String, val content: String
 /** 接口要求原样带回的内容（思考块、签名等），仅对同一接口同一模型有效。 */
 data class NativeContent(val kind: ProviderKind, val model: String, val data: JsonElement)
 
-data class ChatRequest(val system: String, val messages: List<ChatMessage>, val tools: List<ToolDef> = emptyList())
+data class ChatRequest(val system: String, val messages: List<ChatMessage>, val tools: List<ToolDef> = emptyList(), val sessionId: String? = null)
 
 enum class StopReason { End, Tool, Length, Refusal }
 data class ChatResult(val text: String, val toolCalls: List<ToolCall> = emptyList(), val stop: StopReason = StopReason.End, val native: NativeContent? = null, val usage: TokenUsage? = null)
@@ -131,4 +134,73 @@ internal fun parseArgs(raw: String): Pair<JsonObject, String?> {
 internal fun joinBase(baseUrl: String, version: String, path: String): String {
     val b = baseUrl.trim().trimEnd('/')
     return (if (hostOnly.matches(b)) "$b/$version" else b) + path
+}
+
+/** 自定义 HTTP 请求头的解析、校验与合并。支持 {{session}} 占位符。 */
+object CustomHeaders {
+    private val tokenRx = Regex("^[!#\$%&'*+\\-.^_`|~0-9A-Za-z]+\$")
+    private val reserved = setOf("content-type", "content-length", "host", "transfer-encoding")
+
+    /** 按“名称: 值”格式逐行解析；空行忽略，重复头名（不区分大小写）报错。 */
+    fun parse(raw: String?): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        val seen = mutableSetOf<String>()
+        if (raw.isNullOrBlank()) return result
+        for (line in raw.replace("\r\n", "\n").replace('\r', '\n').split('\n')) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            val at = trimmed.indexOf(':')
+            if (at < 0) throw LlmException(LlmErrorKind.Request, "自定义请求头格式不对：“$trimmed”。请按“名称: 值”填写，每行一条")
+            val name = trimmed.substring(0, at).trim()
+            val value = trimmed.substring(at + 1).trim()
+            validateName(name)
+            if (value.isEmpty()) throw LlmException(LlmErrorKind.Request, "自定义请求头“$name”的值不能为空")
+            validateValue(name, value)
+            val lower = name.lowercase(Locale.ROOT)
+            if (!seen.add(lower)) throw LlmException(LlmErrorKind.Request, "自定义请求头“$name”重复了，请只保留一行")
+            result[name] = value
+        }
+        return result
+    }
+
+    fun format(headers: Map<String, String>?): String =
+        if (headers.isNullOrEmpty()) "" else headers.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+
+    /** 把自定义头合并到内置请求头上；同名（不区分大小写）时由自定义头覆盖内置鉴权头或版本头。 */
+    internal fun merge(builtIn: Map<String, String>, profile: LlmProfile, sessionId: String? = null): Pair<Map<String, String>, Set<String>> {
+        val merged = LinkedHashMap<String, String>(builtIn)
+        val keysByLower = builtIn.keys.associateByTo(mutableMapOf()) { it.lowercase(Locale.ROOT) }
+        val customKeys = mutableSetOf<String>()
+        val extra = profile.headers
+        if (extra.isNullOrEmpty()) return merged to customKeys
+        val session = sessionId?.trim()?.ifEmpty { null } ?: profile.id.trim().ifEmpty { "d101-default" }
+        for ((rawName, rawValue) in extra) {
+            val name = rawName.trim()
+            validateName(name)
+            validateValue(name, rawValue)
+            val value = rawValue.trim().replace("{{session}}", session)
+            if (value.isEmpty()) throw LlmException(LlmErrorKind.Request, "自定义请求头“$name”的值不能为空")
+            validateValue(name, value)
+            val lower = name.lowercase(Locale.ROOT)
+            keysByLower.put(lower, name)?.let { old -> if (old != name) merged.remove(old) }
+            merged[name] = value
+            customKeys += lower
+        }
+        return merged to customKeys
+    }
+
+    internal fun isValidValue(value: String): Boolean {
+        for (c in value) if (c != '\t' && (c < ' ' || c > '~')) return false
+        return true
+    }
+
+    private fun validateName(name: String) {
+        if (name.isEmpty()) throw LlmException(LlmErrorKind.Request, "自定义请求头名称不能为空")
+        if (!tokenRx.matches(name)) throw LlmException(LlmErrorKind.Request, "自定义请求头名称“$name”含有无效字符")
+        if (name.lowercase(Locale.ROOT) in reserved) throw LlmException(LlmErrorKind.Request, "不支持自定义请求头“$name”，该字段由程序自动管理")
+    }
+
+    private fun validateValue(name: String, value: String) {
+        if (!isValidValue(value)) throw LlmException(LlmErrorKind.Request, "自定义请求头“$name”的值含有无法发送的字符，请检查设置")
+    }
 }

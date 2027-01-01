@@ -62,13 +62,17 @@ object JsonTools {
         if (r.tools.isEmpty()) return r
         val list = r.tools.joinToString("\n") { "- ${it.name}：${it.description}\n  参数：${it.parameters}" }
         val system = "${r.system}\n\n# 工具\n需要使用工具时，在回复末尾为每次调用单独输出一个代码块，格式如下：\n$OPEN\n{\"name\": \"工具名\", \"arguments\": {}}\n```\n输出后立即停止，等待系统返回结果。不要编造工具结果。\n可用工具：\n$list"
-        return ChatRequest(system, r.messages.map { m ->
-            when {
-                m is ToolMessage -> UserMessage("[工具结果 ${m.name}]${if (m.isError) "（出错）" else ""}\n${m.content}")
-                m is AssistantMessage && m.toolCalls.isNotEmpty() -> AssistantMessage((listOf(m.content) + m.toolCalls.map(::show)).filter { it.isNotEmpty() }.joinToString("\n"))
-                else -> m
-            }
-        })
+        return r.copy(
+            system = system,
+            messages = r.messages.map { m ->
+                when {
+                    m is ToolMessage -> UserMessage("[工具结果 ${m.name}]${if (m.isError) "（出错）" else ""}\n${m.content}")
+                    m is AssistantMessage && m.toolCalls.isNotEmpty() -> AssistantMessage((listOf(m.content) + m.toolCalls.map(::show)).filter { it.isNotEmpty() }.joinToString("\n"))
+                    else -> m
+                }
+            },
+            tools = emptyList(),
+        )
     }
 
     private fun show(c: ToolCall) = "$OPEN\n${JsonObject(mapOf("name" to JsonPrimitive(c.name), "arguments" to c.args))}\n```"

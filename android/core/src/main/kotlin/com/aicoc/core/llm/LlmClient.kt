@@ -25,6 +25,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class ProfileTest(val tools: Boolean, val text: String)
@@ -81,16 +82,27 @@ class LlmClient(private val http: OkHttpClient, private val secrets: SecretStore
     private class Piece(val status: Int, val text: String)
 
     /** 逐块读取响应。网络在后台线程，收集方仍在自己的线程上处理。 */
-    private fun send(url: String, headers: Map<String, String>, body: String?): Flow<Piece> = channelFlow {
-        val request = try {
-            Request.Builder().url(url).apply {
-                for ((k, v) in headers) header(k, v)
-                if (body != null) post(body.toRequestBody(jsonType))
-            }.build()
+    private fun send(url: String, headers: Map<String, String>, body: String?, customHeaders: Set<String> = emptySet()): Flow<Piece> = channelFlow {
+        val builder = try {
+            Request.Builder().url(url)
         } catch (_: IllegalArgumentException) {
             val web = url.startsWith("http://", true) || url.startsWith("https://", true)
-            throw LlmException(LlmErrorKind.Request, if (web) "接口地址或 API 密钥含有无法识别的字符，请检查" else "接口地址必须以 http:// 或 https:// 开头")
+            throw LlmException(LlmErrorKind.Request, if (web) "接口地址含有无法识别的字符，请检查" else "接口地址必须以 http:// 或 https:// 开头")
         }
+        for ((k, v) in headers) {
+            val isCustom = k.lowercase(Locale.ROOT) in customHeaders
+            if (!CustomHeaders.isValidValue(v))
+                throw if (isCustom) LlmException(LlmErrorKind.Request, "自定义请求头“$k”含有无法发送的字符，请检查设置")
+                else LlmException(LlmErrorKind.Auth, "API 密钥含有无法发送的字符，请重新粘贴")
+            try {
+                builder.header(k, v)
+            } catch (_: IllegalArgumentException) {
+                throw if (isCustom) LlmException(LlmErrorKind.Request, "自定义请求头“$k”含有无法发送的字符，请检查设置")
+                else LlmException(LlmErrorKind.Auth, "API 密钥含有无法发送的字符，请重新粘贴")
+            }
+        }
+        if (body != null) builder.post(body.toRequestBody(jsonType))
+        val request = builder.build()
         val call = http.newCall(request)
         // 取消时立刻断开连接，而不是等到下一段数据
         val watcher = launch {
@@ -165,7 +177,7 @@ class LlmClient(private val http: OkHttpClient, private val secrets: SecretStore
         }
         val wire = adapter.build(profile, key(profile), if (jsonMode) JsonTools.convert(request) else request)
         var status = 0
-        send(wire.url, wire.headers, wire.body.toString()).collect {
+        send(wire.url, wire.headers, wire.body.toString(), wire.customHeaders).collect {
             status = it.status
             if (raw.length < 20000) raw.append(it.text)
             if (it.status < 300) sse.push(it.text)
@@ -185,7 +197,7 @@ class LlmClient(private val http: OkHttpClient, private val secrets: SecretStore
 
     suspend fun listModels(p: LlmProfile): List<String> {
         val key = key(p)
-        val headers = buildMap {
+        val builtIn = buildMap {
             if (p.kind == ProviderKind.Anthropic) put("anthropic-version", "2023-06-01")
             if (key != null) when (p.kind) {
                 ProviderKind.Anthropic -> put("x-api-key", key)
@@ -193,11 +205,12 @@ class LlmClient(private val http: OkHttpClient, private val secrets: SecretStore
                 ProviderKind.Openai -> put("Authorization", "Bearer $key")
             }
         }
+        val (headers, custom) = CustomHeaders.merge(builtIn, p)
         val gemini = p.kind == ProviderKind.Gemini
         val query = if (gemini) "?pageSize=200" else if (p.kind == ProviderKind.Anthropic) "?limit=100" else ""
         val raw = StringBuilder()
         var status = 0
-        send(joinBase(p.baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions"), if (gemini) "v1beta" else "v1", "/models$query"), headers, null).collect {
+        send(joinBase(p.baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions"), if (gemini) "v1beta" else "v1", "/models$query"), headers, null, custom).collect {
             status = it.status
             raw.append(it.text)
         }

@@ -173,6 +173,105 @@ data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}
         }
         assertTrue(JsonTools.extract("```tool\n{坏的}\n```").second[0].error != null)
     }
+
+    @Test fun sendsCustomHeadersAndSessionPlaceholder() = runBlocking {
+        val headers = mapOf(
+            "x-opencode-session" to "sess-{{session}}",
+            "CommandCode-Session-Id" to "{{session}}",
+            "Referer" to "https://example.com:8443/app",
+        )
+        for (kind in ProviderKind.entries) {
+            val p = profile(kind).copy(headers = headers)
+            val mock = MockLlm { _, n ->
+                if (n == 4) Reply(raw = if (kind == ProviderKind.Gemini) """{"models":[{"name":"models/m1","supportedGenerationMethods":["generateContent"]}]}""" else """{"data":[{"id":"m1"}]}""")
+                else Reply("ok")
+            }
+            val client = mock.keyed()
+
+            // 对话请求携带自定义头并替换 {{session}} 为 sessionId
+            client.chat(p, ChatRequest("sys", hello, sessionId = "game-42"))
+            assertTrue(mock.requests[0].headers.contains("x-opencode-session: sess-game-42", ignoreCase = true))
+            assertTrue(mock.requests[0].headers.contains("CommandCode-Session-Id: game-42", ignoreCase = true))
+            assertTrue(mock.requests[0].headers.contains("Referer: https://example.com:8443/app", ignoreCase = true))
+
+            // JSON 工具模式下仍保留 sessionId
+            client.chat(p.copy(toolMode = ToolMode.Json), ChatRequest("sys", hello, tools = tools, sessionId = "game-json"))
+            assertTrue(mock.requests[1].headers.contains("x-opencode-session: sess-game-json", ignoreCase = true))
+
+            // 未传 sessionId 时回退到 profile.id
+            client.chat(p, ChatRequest("sys", hello))
+            assertTrue(mock.requests[2].headers.contains("x-opencode-session: sess-x", ignoreCase = true))
+
+            // 获取模型列表同样携带自定义头
+            client.listModels(p)
+            assertTrue(mock.requests[3].headers.contains("x-opencode-session: sess-x", ignoreCase = true))
+            assertTrue(mock.requests[3].headers.contains("CommandCode-Session-Id: x", ignoreCase = true))
+        }
+    }
+
+    @Test fun customHeadersOverrideBuiltInAndValidateErrors() = runBlocking {
+        // 同名（不区分大小写）时由自定义头覆盖内置鉴权头与版本头
+        val oaMock = MockLlm { _, _ -> Reply("ok") }
+        val oa = profile(ProviderKind.Openai).copy(headers = mapOf("authorization" to "Custom TOKEN"))
+        oaMock.keyed().chat(oa, ChatRequest("sys", hello))
+        assertTrue(oaMock.requests[0].headers.contains("authorization: Custom TOKEN", ignoreCase = true))
+        lacks("TESTKEY", oaMock.requests[0].headers)
+
+        val anMock = MockLlm { _, _ -> Reply("ok") }
+        val an = profile(ProviderKind.Anthropic).copy(headers = mapOf("X-API-KEY" to "OVERRIDE-KEY", "Anthropic-Version" to "2024-01-01"))
+        anMock.keyed().chat(an, ChatRequest("sys", hello))
+        has("OVERRIDE-KEY", anMock.requests[0].headers)
+        lacks("TESTKEY", anMock.requests[0].headers)
+        has("2024-01-01", anMock.requests[0].headers)
+
+        // 保留传输/内容头应被拒绝，且归因于自定义请求头而非 API 密钥
+        for (bad in listOf("Content-Type", "content-length", "Host", "Transfer-Encoding")) {
+            val p = profile(ProviderKind.Openai).copy(headers = mapOf(bad to "v"))
+            val e = fails<LlmException> { MockLlm { _, _ -> Reply("ok") }.keyed().chat(p, ChatRequest("", hello)) }
+            assertEquals(LlmErrorKind.Request, e.kind)
+            has(bad, e.message)
+        }
+
+        // 自定义请求头含非法字符时不应误报为 API 密钥问题
+        val badVal = profile(ProviderKind.Openai).copy(headers = mapOf("x-bad" to "line1\r\nline2"))
+        val ve = fails<LlmException> { MockLlm { _, _ -> Reply("ok") }.keyed().chat(badVal, ChatRequest("", hello)) }
+        assertEquals(LlmErrorKind.Request, ve.kind)
+        has("x-bad", ve.message)
+        lacks("API 密钥", ve.message.orEmpty())
+
+        // JSON 序列化：未设置时省略 headers，设置时完整往返
+        lacks("headers", json.encodeToString(LlmProfile.serializer(), profile(ProviderKind.Openai)))
+        val roundTrip = json.decodeFromString(LlmProfile.serializer(), json.encodeToString(LlmProfile.serializer(), oa))
+        assertEquals("Custom TOKEN", roundTrip.headers?.get("authorization"))
+
+        // API 密钥本身非法时仍按 Auth 提示报错
+        val badSecrets = MemorySecrets().apply { set("llm-x", "bad\nkey") }
+        val ae = fails<LlmException> { MockLlm { _, _ -> Reply("ok") }.client(badSecrets).chat(profile(ProviderKind.Openai), ChatRequest("", hello)) }
+        assertEquals(LlmErrorKind.Auth, ae.kind)
+        has("API 密钥", ae.message)
+
+        // 文本解析与格式化
+        val parsed = CustomHeaders.parse("\r\n  x-opencode-session: {{session}}  \r\nReferer: https://a.test:8080/p\n\n")
+        assertEquals(2, parsed.size)
+        assertEquals("https://a.test:8080/p", parsed["Referer"])
+        assertEquals("x-opencode-session: {{session}}\nReferer: https://a.test:8080/p", CustomHeaders.format(parsed))
+        fails<LlmException> { CustomHeaders.parse("missing-colon") }
+        fails<LlmException> { CustomHeaders.parse("x-dup: 1\nX-DUP: 2") }
+        fails<LlmException> { CustomHeaders.parse("x-empty:   ") }
+        fails<LlmException> { CustomHeaders.parse("bad name: value") }
+        fails<LlmException> { CustomHeaders.parse("x-cn: 中文") }
+    }
+
+    @Test fun servicesChatTrackedInjectsGameIdAsSession() = runBlocking {
+        val store = memoryStore()
+        val secrets = MemorySecrets().apply { set("llm-x", "TESTKEY") }
+        store.save(profile(ProviderKind.Openai).copy(headers = mapOf("x-opencode-session" to "{{session}}")))
+        val mock = MockLlm { _, _ -> Reply("ok") }
+        val services = Services(store, secrets, mock.http, mock.client(secrets))
+        val game = Game(id = "save-abc-123", title = "测试团")
+        services.chat(Role.Kp, ChatRequest("sys", hello), game = game)
+        assertTrue(mock.requests[0].headers.contains("x-opencode-session: save-abc-123", ignoreCase = true))
+    }
 }
 
 class EngineTest {

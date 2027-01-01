@@ -22,6 +22,7 @@ import com.aicoc.core.GameData
 import com.aicoc.core.data.AutoBackup
 import com.aicoc.core.data.Backup
 import com.aicoc.core.data.BackupFile
+import com.aicoc.core.llm.CustomHeaders
 import com.aicoc.core.llm.Effort
 import com.aicoc.core.llm.LlmProfile
 import com.aicoc.core.llm.Preset
@@ -227,11 +228,13 @@ class ProfileScreen(app: AppModel, private val initial: LlmProfile?) : Screen(ap
     private var priceCache by mutableStateOf(start.priceCache?.toString().orEmpty())
     private var priceOut by mutableStateOf(start.priceOutput?.toString().orEmpty())
     private var priceUnit by mutableStateOf(start.priceUnit)
+    private val initialHeadersText = CustomHeaders.format(start.headers)
+    private var headersText by mutableStateOf(initialHeadersText)
     private var models by mutableStateOf<List<String>>(emptyList())
     private var result by mutableStateOf("")
     private var saved = false
 
-    override suspend fun canLeave() = saved || (p.copy(hasKey = start.hasKey) == start && secret.isEmpty()) || app.confirm("放弃未保存的修改？", ok = "放弃", danger = true)
+    override suspend fun canLeave() = saved || (p.copy(hasKey = start.hasKey) == start && secret.isEmpty() && headersText == initialHeadersText) || app.confirm("放弃未保存的修改？", ok = "放弃", danger = true)
 
     override fun closed() {
         // 新建后放弃时，不留下孤立的密钥
@@ -242,7 +245,8 @@ class ProfileScreen(app: AppModel, private val initial: LlmProfile?) : Screen(ap
     private suspend fun ready(): LlmProfile {
         val url = Dice.address(p.baseUrl)
         if (!Regex("https?://[^/\\s]+.*", RegexOption.IGNORE_CASE).matches(url)) throw CocException("接口地址须以 http:// 或 https:// 开头")
-        p = p.copy(baseUrl = url, model = p.model.trim())
+        val headers = CustomHeaders.parse(headersText)
+        p = p.copy(baseUrl = url, model = p.model.trim(), headers = headers.ifEmpty { null })
         val k = secret.trim()
         if (k.isNotEmpty()) {
             io { services.secrets.set(p.secretId, k) }
@@ -334,6 +338,7 @@ class ProfileScreen(app: AppModel, private val initial: LlmProfile?) : Screen(ap
                         priceOut = v
                         p = p.copy(priceOutput = v.toDoubleOrNull()?.takeIf { it >= 0.0 })
                     }
+                    Field("自定义请求头", headersText, hint = "可选，用于适配需要额外请求头的接口；支持 {{session}} 按存档生成稳定会话 ID。同名时覆盖内置鉴权头或版本头（不支持 Content-Type 等传输头）。不要在此填写 API 密钥，本栏不会随密钥加密存储。", placeholder = "每行一条，格式为 名称: 值\n例如 x-opencode-session: {{session}}", max = 4000, lines = 4) { headersText = it }
                 }
             }
         }

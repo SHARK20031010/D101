@@ -166,9 +166,10 @@ class Services(val store: Store, val secrets: SecretStore, val http: OkHttpClien
     ): ChatResult {
         val primary = profileFor(role, game)
         val fallback = fallbackProfile(primary, game)
+        val req = if (game != null && r.sessionId.isNullOrEmpty()) r.copy(sessionId = game.id) else r
         var emitted = false
         try {
-            val res = llm.chat(primary, r, onThinking = onThinking) {
+            val res = llm.chat(primary, req, onThinking = onThinking) {
                 emitted = true
                 onText(it)
             }
@@ -178,7 +179,7 @@ class Services(val store: Store, val secrets: SecretStore, val http: OkHttpClien
             val retryable = e.kind == LlmErrorKind.Rate || e.kind == LlmErrorKind.Server || e.kind == LlmErrorKind.Network
             if (emitted || fallback == null || !retryable) throw e
             onFallback(primary, fallback, e)
-            val res = llm.chat(fallback, r, onThinking = onThinking, onText = onText)
+            val res = llm.chat(fallback, req, onThinking = onThinking, onText = onText)
             onUsed(fallback, res.usage)
             return res
         }
