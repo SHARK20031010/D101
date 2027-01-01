@@ -291,9 +291,10 @@ data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}
         // OpenCode Go（Anthropic）和 CommandCode（Anthropic）不应拼出 /v1/v1/messages
         val ocAnth = Preset.all.first { it.label == "OpenCode Go（Anthropic）" }
         val ccAnth = Preset.all.first { it.label == "CommandCode（Anthropic）" }
+        val testSecrets = MemorySecrets().apply { listOf("oc", "cc", "c1", "c2", "o1", "o2").forEach { set("llm-$it", "TESTKEY") } }
         val chatMock = MockLlm { _, _ -> Reply("ok") }
-        chatMock.keyed().chat(LlmProfile("oc", kind = ocAnth.kind, baseUrl = ocAnth.baseUrl, model = "claude-haiku-5-5", headers = ocAnth.headers, hasKey = true), ChatRequest("", hello, sessionId = "ses-1"))
-        chatMock.keyed().chat(LlmProfile("cc", kind = ccAnth.kind, baseUrl = ccAnth.baseUrl, model = "claude-sonnet-5-6", headers = ccAnth.headers, hasKey = true), ChatRequest("", hello, sessionId = "ses-2"))
+        chatMock.client(testSecrets).chat(LlmProfile("oc", kind = ocAnth.kind, baseUrl = ocAnth.baseUrl, model = "claude-haiku-5-5", headers = ocAnth.headers, hasKey = true), ChatRequest("", hello, sessionId = "ses-1"))
+        chatMock.client(testSecrets).chat(LlmProfile("cc", kind = ccAnth.kind, baseUrl = ccAnth.baseUrl, model = "claude-sonnet-5-6", headers = ccAnth.headers, hasKey = true), ChatRequest("", hello, sessionId = "ses-2"))
         assertEquals("https://opencode.ai/inference/go/anthropic/v1/messages", chatMock.requests[0].url)
         assertTrue(chatMock.requests[0].headers.contains("x-opencode-session: ses-1", ignoreCase = true))
         assertEquals("https://api.commandcode.ai/provider/v1/messages", chatMock.requests[1].url)
@@ -304,16 +305,16 @@ data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}
         val ccMock = MockLlm { _, _ -> Reply(raw = ccJson) }
         val ccOpenAi = LlmProfile("c1", kind = ProviderKind.Openai, baseUrl = ccAnth.baseUrl, headers = ccAnth.headers, hasKey = true)
         val ccClaude = LlmProfile("c2", kind = ProviderKind.Anthropic, baseUrl = ccAnth.baseUrl, headers = ccAnth.headers, hasKey = true)
-        assertEquals(listOf("both-x", "gpt-x"), ccMock.keyed().listModels(ccOpenAi))
-        assertEquals(listOf("both-x", "claude-x"), ccMock.keyed().listModels(ccClaude))
+        assertEquals(listOf("both-x", "gpt-x"), ccMock.client(testSecrets).listModels(ccOpenAi))
+        assertEquals(listOf("both-x", "claude-x"), ccMock.client(testSecrets).listModels(ccClaude))
 
         // OpenCode api 映射过滤
         val ocJson = """{"data":[{"id":"ds-x","api":{"chat-completions":{}}},{"id":"claude-x","api":{"messages":{}}},{"id":"grok-x","api":{"responses":{}}}]}"""
         val ocMock = MockLlm { _, _ -> Reply(raw = ocJson) }
         val ocOpenAi = LlmProfile("o1", kind = ProviderKind.Openai, baseUrl = "https://opencode.ai/inference/go/openai/v1", headers = ocAnth.headers, hasKey = true)
         val ocClaude = LlmProfile("o2", kind = ProviderKind.Anthropic, baseUrl = ocAnth.baseUrl, headers = ocAnth.headers, hasKey = true)
-        assertEquals(listOf("ds-x"), ocMock.keyed().listModels(ocOpenAi))
-        assertEquals(listOf("claude-x"), ocMock.keyed().listModels(ocClaude))
+        assertEquals(listOf("ds-x"), ocMock.client(testSecrets).listModels(ocOpenAi))
+        assertEquals(listOf("claude-x"), ocMock.client(testSecrets).listModels(ocClaude))
     }
 }
 
