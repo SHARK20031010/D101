@@ -23,6 +23,10 @@ android {
         versionCode = 10001
         versionName = "1.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            // 仅保留主流 64 位 ARM 架构以精简包体
+            abiFilters += "arm64-v8a"
+        }
     }
     signingConfigs {
         if (keys.isNotEmpty()) create("release") {
@@ -37,7 +41,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release")
+            // 无正式签名配置时回退 debug 签名，保证 CI 产物可直接安装
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {
@@ -65,7 +70,21 @@ android {
             }
         }
     }
-    packaging { resources.excludes += setOf("META-INF/*.version", "META-INF/LICENSE*", "META-INF/NOTICE*", "DebugProbesKt.bin") }
+    packaging {
+        jniLibs {
+            // 压缩 libsqliteJni.so 等原生库以减小 APK 体积
+            useLegacyPackaging = true
+        }
+        resources.excludes += setOf(
+            "META-INF/*.version",
+            "META-INF/LICENSE*",
+            "META-INF/NOTICE*",
+            "DebugProbesKt.bin",
+            // pdfbox-android 传递引入的后量子加密/x509 查表，提取文字不需要
+            "org/bouncycastle/pqc/**",
+            "org/bouncycastle/x509/**",
+        )
+    }
 }
 
 kotlin {
