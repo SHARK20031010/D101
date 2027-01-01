@@ -79,7 +79,7 @@ class GearAndSkillsTest {
             "weapons":[{"name":"柯尔特.38左轮","skill":"手枪","damage":"1D10","range":"15米","attacks":"1(3)","ammo":"6","malfunction":"100","note":"警队旧配枪，保养良好"}]
         }"""
         val step2 = """{"occupation":{"侦查":40,"聆听":40,"射击:手枪":40},"interest":{"心理学":30}}"""
-        val (ask, seen) = script(step1, step2)
+        val (ask, seen) = script(step1, step2, step2, step2)
         val (card, _) = AiLibrary.createCard(ask, AiCardOptions("配左轮的老警探"))
         card.validated()
         assertEquals("柯尔特.38左轮", card.weapons.single().name)
