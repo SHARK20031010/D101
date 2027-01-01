@@ -70,6 +70,15 @@ android {
             }
         }
     }
+    androidResources {
+        // 保留全部中英文 CMap 与字体，仅排除日文/韩文 CMap（省约 469 KiB），使单包可落入 5 MiB 以内
+        ignoreAssetsPattern = listOf(
+            "!.svn", "!.git", "!.ds_store", "!*.scc", ".*", "<dir>_*",
+            "!CVS", "!thumbs.db", "!picasa.ini", "!*~",
+            "!Adobe-Japan*", "!Adobe-Korea*", "!UniJIS-*", "!UniKS-*",
+            "!KSC*", "!*RKSJ*",
+        ).joinToString(":")
+    }
     packaging {
         jniLibs {
             // 压缩 libsqliteJni.so 等原生库以减小 APK 体积
