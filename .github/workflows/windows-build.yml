@@ -1,0 +1,47 @@
+name: Windows Build & Test
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Run AiCoc.Tests
+        run: dotnet test windows/AiCoc.Tests/AiCoc.Tests.csproj -c Release --nologo
+
+      - name: Publish Windows portable app
+        shell: pwsh
+        run: |
+          [xml]$proj = Get-Content windows/AiCoc.App/AiCoc.App.csproj
+          $ver = $proj.Project.PropertyGroup.Version | Select-Object -First 1
+          $out = "release/D101"
+          dotnet publish windows/AiCoc.App/AiCoc.App.csproj -c Release -r win-x64 --self-contained -p:DebugType=none -p:PublishReadyToRun=true -o $out -v q --nologo
+          Copy-Item README.md "$out/使用说明.md"
+          Compress-Archive -Path $out -DestinationPath "release/D101-$ver-win-portable.zip" -Force
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          Get-Item "release/D101-$ver-win-portable.zip" | Select-Object Name, Length
+        id: pkg
+
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: D101-${{ steps.pkg.outputs.version }}-win-portable
+          path: release/D101-${{ steps.pkg.outputs.version }}-win-portable.zip
+          retention-days: 30
