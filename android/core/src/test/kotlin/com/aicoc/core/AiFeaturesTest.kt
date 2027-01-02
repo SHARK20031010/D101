@@ -73,6 +73,82 @@ class AiFeaturesTest {
         assertEquals(1, res.updated.rpg!!.skills["潜行"])
         assertEquals(2, res.updated.rpg!!.skills["航海"])
         assertEquals(4, res.updated.rpg!!.resources.single().max)
+        assertEquals(4, res.updated.rpg!!.resources.single().cur)
+    }
+
+    @Test fun cardPatchCoversAllFieldsAndPartialUpdates() = runBlocking {
+        val base = Character.create("沈墨", Attrs(55, 60, 60, 65, 50, 70, 55, 70), 31, mapOf("技艺:古籍" to 55)).copy(
+            playerName = "旧玩家",
+            carryMax = 25.0,
+            weapons = listOf(Weapon("柯尔特左轮", "射击:手枪", "1D10", "15码", "1(3)", "6", "100", "刻字枪柄")),
+            bag = listOf(
+                BagItem("背包", "背包", 1, BagKind.Tool, container = true, capacity = 15.0),
+                BagItem("怀表", "怀表", 1, BagKind.Valuable, note = "银壳", effect = "精准计时"),
+            ),
+            items = listOf("背包", "怀表"),
+            persona = Persona("家人", "不骗朋友", "语速慢", "寻找兄长"),
+            skillMeta = mapOf("技艺:古籍" to SkillMeta(attr = "EDU", note = "辨识古书", base = 5)),
+        )
+        val res = CardPatcher.patch(
+            ask = {
+                ChatResult(
+                    """{"set":{"playerName":"SHARK","carryMax":40,"hp":10,"hpMax":15,"mp":9,"mpMax":14,"san":48},"persona":{"voice":""},"skill_meta_set":{"技艺:古籍":{"note":"辨识古籍与手稿","attr":"INT"},"技艺:潜水":{"attr":"STR","base":1,"note":"水下作业"}},"weapons_update":[{"old_name":"柯尔特左轮","rename":"改制左轮","damage":"1D10+2"}],"bag_update":[{"name":"怀表","inside":"背包","note":""}],"summary":"补全全字段局部更新"}""",
+                )
+            },
+            card = base,
+            instruction = "改玩家名、上限、专精绑定、武器伤害和物品位置",
+        )
+        assertEquals("SHARK", res.updated.playerName)
+        assertEquals(40.0, res.updated.carryMax!!, 0.001)
+        assertEquals(10, res.updated.hp)
+        assertEquals(15, res.updated.hpMax)
+        assertEquals(9, res.updated.mp)
+        assertEquals(14, res.updated.mpMax)
+        assertEquals(48, res.updated.san)
+        assertEquals("", res.updated.persona!!.voice)
+        assertEquals("家人", res.updated.persona!!.cares)
+        assertEquals("INT", res.updated.skillMeta!!["技艺:古籍"]!!.attr)
+        assertEquals(5, res.updated.skillMeta!!["技艺:古籍"]!!.base)
+        assertEquals("辨识古籍与手稿", res.updated.skillMeta!!["技艺:古籍"]!!.note)
+        assertEquals("STR", res.updated.skillMeta!!["技艺:潜水"]!!.attr)
+        val gun = res.updated.weapons.single()
+        assertEquals("改制左轮", gun.name)
+        assertEquals("1D10+2", gun.damage)
+        assertEquals("15码", gun.range)
+        assertEquals("6", gun.ammo)
+        assertEquals("刻字枪柄", gun.note)
+        val watch = res.updated.held.first { it.name == "怀表" }
+        assertEquals("背包", watch.inside)
+        assertEquals(null, watch.note)
+        assertEquals("精准计时", watch.effect)
+
+        val dnd = RpgChargen.blank(RuleSystem.Dnd5e, "埃文").let {
+            it.copy(
+                backstory = "原背景",
+                rpg = it.rpg!!.copy(
+                    saves = listOf("力量"),
+                    features = "原法术",
+                    resources = listOf(RpgResource("一环法术位", 4, 4, RestKind.Long)),
+                ),
+            )
+        }
+        val dndRes = CardPatcher.patch(
+            ask = {
+                ChatResult(
+                    """{"set":{"backstory":"新背景","features":"被锁法术"},"saves_add":["体质"],"saves_remove":["力量"],"resources_set":[{"name":"一环法术位","cur":2}]}""",
+                )
+            },
+            card = dnd,
+            instruction = "改豁免和背景，锁法术",
+            locks = setOf(PatchLock.Features),
+        )
+        assertEquals("新背景", dndRes.updated.backstory)
+        assertEquals("原法术", dndRes.updated.rpg!!.features)
+        assertEquals(listOf("体质"), dndRes.updated.rpg!!.saves)
+        assertEquals(2, dndRes.updated.rpg!!.resources.single().cur)
+        assertEquals(4, dndRes.updated.rpg!!.resources.single().max)
+        assertEquals(RestKind.Long, dndRes.updated.rpg!!.resources.single().rest)
+        assertTrue(dndRes.warnings.any { "能力与法术" in it })
     }
 
     @Test fun aiAuthorBuildsModuleLorebookAndRulebook() = runBlocking {
@@ -129,6 +205,13 @@ class AiFeaturesTest {
         val open5e = OnlineSearchClient.parseOpen5e("""{"results":[{"name":"Fireball","route":"/v1/spells/","text":"A bright streak","document__title":"SRD"}]}""")
         assertEquals("Fireball", open5e.single().title)
         assertTrue(open5e.single().detail.contains("A bright streak"))
+
+        val open5eV2 = OnlineSearchClient.parseOpen5e("""{"results":[{"object_pk":"srd-2024_fireball","object_name":"Fireball","object_model":"Spell","route":"v2/spells/","document":{"name":"SRD 5.2"},"text":"A fiery explosion."}]}""")
+        assertEquals("Fireball", open5eV2.single().title)
+        assertEquals("https://api.open5e.com/v2/spells/srd-2024_fireball/", open5eV2.single().url)
+        assertTrue(open5eV2.single().snippet.contains("SRD 5.2"))
+        assertTrue(OnlineSearchClient.open5eSearchUrl("fireball").contains("/v2/search/?query=fireball"))
+        assertTrue(OnlineSearchClient.wikiExtractUrl("zh", "克苏鲁神话").contains("redirects=1&variant=zh-cn"))
 
         val srd = OnlineSearchClient.parseDnd5eList("""{"results":[{"name":"Goblin","url":"/api/2014/monsters/goblin"}]}""", "monsters")
         assertEquals("https://www.dnd5eapi.co/api/2014/monsters/goblin", srd.single().url)

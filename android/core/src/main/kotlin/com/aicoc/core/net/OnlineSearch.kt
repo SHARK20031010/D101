@@ -82,32 +82,57 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
-    private fun getText(url: String, headers: Map<String, String> = emptyMap(), auth: Boolean = false): String {
+    private fun httpMessage(code: Int, body: String, source: OnlineSource?): String {
+        val cleaned = if (body.contains("<html", ignoreCase = true) || body.contains("<!doctype", ignoreCase = true)) {
+            "服务返回网页错误页"
+        } else stripHtml(body).take(140)
+        val hint = when {
+            code == 404 && source == OnlineSource.Open5e -> "（Open5e 接口可能已变更）"
+            code == 401 || code == 403 -> "（请检查 API Key 或权限设置）"
+            code == 429 -> "（请求过频，请稍后再试）"
+            else -> ""
+        }
+        return "请求失败（HTTP $code）$hint${if (cleaned.isEmpty()) "" else "：$cleaned"}"
+    }
+
+    private fun networkMessage(e: IOException, source: OnlineSource?): String {
+        val msg = e.message.orEmpty()
+        val needsProxy = source in setOf(OnlineSource.WikiZh, OnlineSource.WikiEn, OnlineSource.Ddg, OnlineSource.JinaUrl)
+        val tip = if (needsProxy) "。提示：该数据源在部分网络直连会被拦截或超时，请开启代理并确认 D101 已走代理，或改用博查 / 自建 SearXNG / Open5e / 5e SRD" else ""
+        return when {
+            e is java.net.SocketTimeoutException || msg.contains("timeout", ignoreCase = true) -> "连接超时，请检查网络$tip"
+            e is java.net.ConnectException || msg.contains("refused", ignoreCase = true) -> "连接被拒绝$tip"
+            e is java.net.UnknownHostException -> "无法解析域名，请检查网络或 DNS$tip"
+            else -> "网络请求失败：${msg.ifEmpty { e.javaClass.simpleName }}$tip"
+        }
+    }
+
+    private fun getText(url: String, headers: Map<String, String> = emptyMap(), auth: Boolean = false, source: OnlineSource? = null): String {
         val b = Request.Builder().url(url).header("User-Agent", USER_AGENT)
         for ((k, v) in headers) b.header(k, v)
         val client = if (auth) authHttp else publicHttp
         try {
             client.newCall(b.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw CocException("请求失败（HTTP ${resp.code}）：${body.take(180)}")
+                if (!resp.isSuccessful) throw CocException(httpMessage(resp.code, body, source))
                 return body
             }
         } catch (e: IOException) {
-            throw CocException("网络请求失败：${e.message ?: e.javaClass.simpleName}")
+            throw CocException(networkMessage(e, source))
         }
     }
 
-    private fun postJson(url: String, payload: String, headers: Map<String, String> = emptyMap()): String {
+    private fun postJson(url: String, payload: String, headers: Map<String, String> = emptyMap(), source: OnlineSource? = null): String {
         val b = Request.Builder().url(url).post(payload.toRequestBody(jsonType)).header("User-Agent", USER_AGENT)
         for ((k, v) in headers) b.header(k, v)
         try {
             authHttp.newCall(b.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw CocException("请求失败（HTTP ${resp.code}）：${body.take(180)}")
+                if (!resp.isSuccessful) throw CocException(httpMessage(resp.code, body, source))
                 return body
             }
         } catch (e: IOException) {
-            throw CocException("网络请求失败：${e.message ?: e.javaClass.simpleName}")
+            throw CocException(networkMessage(e, source))
         }
     }
 
@@ -116,11 +141,11 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
             val q = query.trim()
             if (q.isEmpty()) throw CocException("请输入搜索关键词或网页链接")
             when (source) {
-                OnlineSource.WikiZh -> parseMediaWiki(getText(wikiSearchUrl("zh", q)), source, "zh")
-                OnlineSource.WikiEn -> parseMediaWiki(getText(wikiSearchUrl("en", q)), source, "en")
-                OnlineSource.Open5e -> parseOpen5e(getText("https://api.open5e.com/v1/search/?text=${enc(q)}&limit=10"))
+                OnlineSource.WikiZh -> parseMediaWiki(getText(wikiSearchUrl("zh", q), source = source), source, "zh")
+                OnlineSource.WikiEn -> parseMediaWiki(getText(wikiSearchUrl("en", q), source = source), source, "en")
+                OnlineSource.Open5e -> parseOpen5e(getText(open5eSearchUrl(q), source = source))
                 OnlineSource.Dnd5eSrd -> searchDnd5e(q)
-                OnlineSource.Ddg -> parseDdg(getText("https://api.duckduckgo.com/?q=${enc(q)}&format=json&no_html=1&skip_disambig=1"))
+                OnlineSource.Ddg -> parseDdg(getText("https://api.duckduckgo.com/?q=${enc(q)}&format=json&no_html=1&skip_disambig=1", source = source))
                 OnlineSource.JinaUrl -> listOf(fetchJina(q, config.jinaKey))
                 OnlineSource.Web -> searchWeb(q, config)
             }
@@ -131,19 +156,19 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
             if (item.detail.isNotBlank()) return@withContext item
             when (item.source) {
                 OnlineSource.WikiZh -> {
-                    val body = getText(wikiExtractUrl("zh", item.title))
+                    val body = getText(wikiExtractUrl("zh", item.title), source = item.source)
                     val text = parseWikiExtract(body)
                     item.copy(detail = text.ifEmpty { item.snippet })
                 }
                 OnlineSource.WikiEn -> {
-                    val body = getText(wikiExtractUrl("en", item.title))
+                    val body = getText(wikiExtractUrl("en", item.title), source = item.source)
                     val text = parseWikiExtract(body)
                     item.copy(detail = text.ifEmpty { item.snippet })
                 }
                 OnlineSource.Dnd5eSrd -> {
                     if (item.url.isBlank()) item
                     else {
-                        val raw = getText(item.url)
+                        val raw = getText(item.url, source = item.source)
                         item.copy(detail = formatJsonPretty(raw))
                     }
                 }
@@ -162,7 +187,7 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
             throw CocException("请输入以 http:// 或 https:// 开头的网页链接")
         }
         val headers = if (jinaKey.isNotBlank()) mapOf("Authorization" to "Bearer ${jinaKey.trim()}") else emptyMap()
-        val md = getText("https://r.jina.ai/$cleanUrl", headers, auth = jinaKey.isNotBlank()).take(MAX_DETAIL)
+        val md = getText("https://r.jina.ai/$cleanUrl", headers, auth = jinaKey.isNotBlank(), source = OnlineSource.JinaUrl).take(MAX_DETAIL)
         val firstHeading = md.lineSequence().firstOrNull { it.startsWith("# ") }?.removePrefix("# ")?.trim()
             ?: md.lineSequence().firstOrNull { it.startsWith("Title:") }?.removePrefix("Title:")?.trim()
             ?: cleanUrl.take(60)
@@ -179,7 +204,7 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
         val out = mutableListOf<SearchItem>()
         for (cat in listOf("spells", "monsters", "equipment", "classes", "rules")) {
             val raw = try {
-                getText("https://www.dnd5eapi.co/api/2014/$cat?name=${enc(query)}")
+                getText("https://www.dnd5eapi.co/api/2014/$cat?name=${enc(query)}", source = OnlineSource.Dnd5eSrd)
             } catch (_: CocException) {
                 continue
             }
@@ -194,7 +219,7 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
         return when (config.provider) {
             "searxng" -> {
                 val base = config.baseUrl.trim().trimEnd('/')
-                val raw = getText("$base/search?q=${enc(query)}&format=json&language=zh-CN")
+                val raw = getText("$base/search?q=${enc(query)}&format=json&language=zh-CN", source = OnlineSource.Web)
                 parseSearxng(raw)
             }
             "tavily" -> {
@@ -203,14 +228,14 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
                     put("query", query)
                     put("max_results", 8)
                 }.toString()
-                parseTavily(postJson("https://api.tavily.com/search", payload))
+                parseTavily(postJson("https://api.tavily.com/search", payload, source = OnlineSource.Web))
             }
             "serper" -> {
                 val payload = buildJsonObject {
                     put("q", query)
                     put("num", 8)
                 }.toString()
-                parseSerper(postJson("https://google.serper.dev/search", payload, mapOf("X-API-KEY" to config.apiKey.trim())))
+                parseSerper(postJson("https://google.serper.dev/search", payload, mapOf("X-API-KEY" to config.apiKey.trim()), source = OnlineSource.Web))
             }
             "bocha" -> {
                 val payload = buildJsonObject {
@@ -218,7 +243,7 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
                     put("count", 8)
                     put("summary", true)
                 }.toString()
-                parseBocha(postJson("https://api.bochaai.com/v1/web-search", payload, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}")))
+                parseBocha(postJson("https://api.bochaai.com/v1/web-search", payload, mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"), source = OnlineSource.Web))
             }
             else -> throw CocException("未知的搜索服务：${config.provider}")
         }
@@ -232,11 +257,14 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
 
         private val htmlTags = Regex("<[^>]+>")
 
+        fun open5eSearchUrl(query: String): String =
+            "https://api.open5e.com/v2/search/?query=${URLEncoder.encode(query, "UTF-8")}&limit=10"
+
         fun wikiSearchUrl(lang: String, query: String): String =
             "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=${URLEncoder.encode(query, "UTF-8")}&srlimit=8&utf8=1&format=json"
 
         fun wikiExtractUrl(lang: String, title: String): String =
-            "https://$lang.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&titles=${URLEncoder.encode(title, "UTF-8")}&format=json"
+            "https://$lang.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1${if (lang == "zh") "&variant=zh-cn" else ""}&titles=${URLEncoder.encode(title, "UTF-8")}&format=json"
 
         fun toBook(item: SearchItem, role: BookRole, asLorebook: Boolean = false, system: RuleSystem? = null): Book {
             val content = item.detail.ifBlank { item.snippet }.take(MAX_DETAIL)
@@ -300,22 +328,34 @@ class OnlineSearchClient(baseHttp: OkHttpClient) {
             val root = json.parseToJsonElement(raw)
             val arr = root.get("results") as? JsonArray ?: return emptyList()
             return arr.mapNotNull { e ->
-                val name = e.get("name", "title").str().trim()
+                // 兼容 Open5e v2（object_name/object_pk/object_model/document.name）与旧版 v1 字段
+                val name = e.get("object_name", "name", "title").str().trim()
                 if (name.isEmpty()) null
                 else {
                     val text = e.get("text", "desc").str().trim()
                     val route = e.get("route").str().trim()
+                    val pk = e.get("object_pk").str().trim()
+                    val model = e.get("object_model").str().trim()
                     val slug = e.get("slug").str().trim()
-                    val src = e.get("document__title", "document__slug").str().trim()
+                    val docName = (e.get("document") as? JsonObject)?.get("name").str().trim()
+                    val src = docName.ifEmpty { e.get("document__title", "document__slug").str().trim() }
+                    val cleanRoute = route.trim('/')
+                    val url = when {
+                        route.startsWith("http") -> route
+                        cleanRoute.isNotEmpty() && pk.isNotEmpty() -> "https://api.open5e.com/$cleanRoute/$pk/"
+                        cleanRoute.isNotEmpty() -> "https://open5e.com/$cleanRoute"
+                        slug.isNotEmpty() -> open5eSearchUrl(name)
+                        else -> ""
+                    }
                     SearchItem(
                         source = OnlineSource.Open5e,
                         title = name,
-                        snippet = listOf(route.trim('/'), src, text.replace('\n', ' ').take(140)).filter { it.isNotEmpty() }.joinToString(" · "),
-                        url = if (route.startsWith("http")) route else if (route.isNotEmpty()) "https://open5e.com$route" else if (slug.isNotEmpty()) "https://api.open5e.com/v1/search/?text=${URLEncoder.encode(name, "UTF-8")}" else "",
+                        snippet = listOf(model, src, text.replace('\n', ' ').take(140)).filter { it.isNotEmpty() }.joinToString(" · "),
+                        url = url,
                         detail = listOfNotNull(
                             "# $name",
+                            model.takeIf { it.isNotEmpty() }?.let { "类型：$it" },
                             src.takeIf { it.isNotEmpty() }?.let { "来源：$it" },
-                            route.takeIf { it.isNotEmpty() }?.let { "分类：$it" },
                             text.takeIf { it.isNotEmpty() },
                         ).joinToString("\n\n").take(MAX_DETAIL),
                     )

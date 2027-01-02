@@ -139,13 +139,18 @@ class OnlineBookSearchScreen(app: AppModel, initialRole: BookRole) : Screen(app)
     private var results by mutableStateOf<List<SearchItem>>(emptyList())
     private var selected by mutableStateOf<SearchItem?>(null)
     private var searched by mutableStateOf(false)
+    private var lastError by mutableStateOf("")
 
-    private fun webConfig(): WebSearchConfig {
+    private fun webConfig(forSource: OnlineSource): WebSearchConfig {
         val p = services.prefs.value
-        val key = services.secrets.get(OnlineSearchClient.SECRET_SEARCH_KEY).orEmpty()
-        val jina = services.secrets.get(OnlineSearchClient.SECRET_JINA_KEY).orEmpty()
+        val needWebKey = forSource == OnlineSource.Web
+        val needJinaKey = forSource in setOf(OnlineSource.JinaUrl, OnlineSource.Web, OnlineSource.Ddg)
+        val key = if (needWebKey) services.secrets.get(OnlineSearchClient.SECRET_SEARCH_KEY).orEmpty() else ""
+        val jina = if (needJinaKey) services.secrets.get(OnlineSearchClient.SECRET_JINA_KEY).orEmpty() else ""
         return WebSearchConfig(p.searchProvider, p.searchUrl, key, jina)
     }
+
+    private fun hasCjk(s: String): Boolean = s.any { it in '\u4e00'..'\u9fff' }
 
     @Composable
     override fun Content(pad: PaddingValues) = Body(pad, 12.dp) {
@@ -156,6 +161,7 @@ class OnlineBookSearchScreen(app: AppModel, initialRole: BookRole) : Screen(app)
                     results = emptyList()
                     selected = null
                     searched = false
+                    lastError = ""
                     if (source == OnlineSource.Open5e || source == OnlineSource.Dnd5eSrd) targetRole = BookRole.Rules
                 }
                 Muted(source.hint)
@@ -170,12 +176,24 @@ class OnlineBookSearchScreen(app: AppModel, initialRole: BookRole) : Screen(app)
                     max = 400,
                 ) { query = it }
                 Btn(if (source == OnlineSource.JinaUrl) "读取网页正文" else "搜索", Look.Primary, Icons.Search, Modifier.fillMaxWidth(), "正在查询…") {
-                    val cfg = io { webConfig() }
-                    val list = client.search(source, query, cfg)
-                    results = list
-                    selected = if (list.size == 1 && source == OnlineSource.JinaUrl) list[0] else null
-                    searched = true
-                    if (list.isEmpty()) app.say("没有找到匹配结果")
+                    lastError = ""
+                    try {
+                        val cfg = io { webConfig(source) }
+                        val list = client.search(source, query, cfg)
+                        results = list
+                        selected = if (list.size == 1 && source == OnlineSource.JinaUrl) list[0] else null
+                        searched = true
+                        if (list.isEmpty()) app.say("没有找到匹配结果")
+                    } catch (e: com.aicoc.core.CocException) {
+                        lastError = e.message.orEmpty()
+                        throw e
+                    }
+                }
+                if (lastError.isNotEmpty()) {
+                    Note {
+                        Strong("搜索失败")
+                        Text(lastError, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
@@ -207,11 +225,16 @@ class OnlineBookSearchScreen(app: AppModel, initialRole: BookRole) : Screen(app)
                 }
             }
         } else {
-            if (searched && results.isEmpty()) item("empty") { Empty("没有检索到结果，可换个关键词或数据源。") }
+            if (searched && results.isEmpty() && lastError.isEmpty()) item("empty") {
+                val langTip = if (source in setOf(OnlineSource.Open5e, OnlineSource.Dnd5eSrd, OnlineSource.Ddg) && hasCjk(query)) {
+                    "该数据源主要收录英文词条，请改用英文关键词（如 fireball、goblin、cthulhu）重试。"
+                } else "没有检索到结果，可换个关键词或数据源。"
+                Empty(langTip)
+            }
             items(results, { "${it.source}-${it.title}-${it.url}" }) { item ->
                 ListCard({
                     task {
-                        val cfg = io { webConfig() }
+                        val cfg = io { webConfig(item.source) }
                         selected = client.fetchDetail(item, cfg)
                     }
                 }) {
